@@ -1,0 +1,29 @@
+{
+  "linux": {
+    "libnccl.so.2": "9429e7f8bd83508fd1dc7d94945bb9a1ac68ad1bc41cf0d222f45ba3e3658da2",
+    "sd-server": "e566f7c05560c1e71fce919c73277c1590508ad901e43650af6b1ebbf39ebdc6"
+  },
+  "windows": {
+    "cublas64_12.dll": "9513540e4ec4c51ee9e7304138c2cc255c29a8c181f9e80c38efa25738becd99",
+    "cublasLt64_12.dll": "b199d1ff892a81b7fd3d57ba1781549609b41500b36008fef326038393ad46c7",
+    "cudart64_12.dll": "c2c9a9c22a9bcba90e261825968836787b331038047a26770cffb7a583c28344",
+    "ggml-base.dll": "545862126fb89b69d8b2308e619c7e7a4f8628a3b6f75495b1ffa2d3296e0c23",
+    "ggml-cpu-alderlake.dll": "3473a06edeade9420e2667afe97f69d5aa84345bdfd9d15fab48a6054ff7f622",
+    "ggml-cpu-cannonlake.dll": "1ffb1de7447c356cd2476272ae912e6305fce5e8924749d5a196bc5d88df88a5",
+    "ggml-cpu-cascadelake.dll": "8521c348b3529a7a4a471c8193ba5c9d5771aaff77ee7288f4caaa6356282eeb",
+    "ggml-cpu-haswell.dll": "278dfe7318737cac3594ad54a770e39fc6a7814e67487956cc0b71ba50e8b015",
+    "ggml-cpu-icelake.dll": "02a8754b87bfb5b40c41993f560c5efae7e03dd35139a46deb422a8d4abfb702",
+    "ggml-cpu-sandybridge.dll": "c5dda0218cae49b35185a7b337a85a60d2c3b1861d7f6a22f78431b07f9bfcc0",
+    "ggml-cpu-skylakex.dll": "be7f620eeecc9874b7826298654988dd228e6cd31cffc60b3ca3f63149bac7d7",
+    "ggml-cpu-sse42.dll": "53fa75e359839ed2a94637e055334c6ee3fe2805e38547f4da157a2e18b8d437",
+    "ggml-cpu-x64.dll": "b9cc617c3772e6d76ff131be56c247c3f14f5b87c797e2455907c94a66e8cec9",
+    "ggml-cuda.dll": "3e82ef25392fafb1dcfbd5cd7c22166b3da1d6d27789f30eeb34647cd864d3d7",
+    "ggml.dll": "1d70ca07ee336390e251db2dacbee90f62a75b4641b39a97b6e05a8e10911d76",
+    "libsharpyuv.dll": "1912c1f942b85180afe0ef7e3d3639e4dcc09004a46849f6f888f51b57ccb3b3",
+    "libwebp.dll": "fc81cd7f082dca16a113d11217d68b22f6a09e608c2631d753c9b56029f28def",
+    "libwebpmux.dll": "fa4d310ab61b193f2ac95d47a2c7ff1807c7801a83abc3104f4efd6ec7e93b53",
+    "sd-server.exe": "1b40e9ed942ce792ccc80bcb87a623f026d1c783a4ceeb15e5d1cd35bc0af3d0",
+    "stable-diffusion.dll": "4f5dafbd5f9f6bf6947f92683b73f2ccbd43e10d7e2a24027e6a9b98a0e8dc30",
+    "webm.dll": "927f4cdb436d8432ecb8e2cb19af3fd6d57763f2d5f3daddb0ba2a30f0cecb89"
+  }
+}

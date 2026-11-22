@@ -42,7 +42,9 @@ nvidia-smi
 
 升级保留已有 `lan.config.json`。旧配置的 `concurrency.maxParallelInferences: 2` 仍是上限；新安装默认上限为 5，而不是始终并行 5 条。调整该值后需完全退出并重启 ShotAI。额度估算控制的是 ShotAI 请求放行；Ollama 的内部并行槽与缓存分配仍受启动配置限制，不能等同于精确的显存预测或 V100 性能保证。
 
-图片功能需单独安装同平台的可选扩展：将扩展目录 `runtime/image` 内的文件复制到 ShotAI 数据目录下的 `runtime/image`，Ubuntu 还需为 `sd-server` 添加执行权限，随后重启 ShotAI。启动记录写入运行日志目录的 `image-runtime.log`；应以日志中的 CUDA 后端初始化结果和实际显存占用判断是否使用 GPU，不能只依据系统检测到显卡。
+在 Windows 或 Ubuntu x86_64 主机的桌面窗口打开「设置 → 图片能力 → 导入图片能力」，选择已解压的离线目录。完整目录使用同平台 ShotAI 图片扩展的结构，保留根部 `manifest.json` 和 `runtime/image/`，将同一变体的模型权重放在 `models/` 下。FLUX.2 Klein 流水线需要生成权重、配套的 Qwen 编码器和 VAE。已有兼容引擎时，直接选择模型文件夹即可复用。
+
+导入在主机上读取本地目录，不需要联网。ShotAI 检查组件与硬盘空间，校验受支持的扩展二进制，并试生成一张图片。通过后才切换到新模型。失败详情写入运行日志目录的 `desktop.log` 和 `image-runtime.log`。GPU 状态依据图片进程占用的显存报告，未观测到 GPU 使用会显示「尚未确认 GPU 加速」。原先手动安装的图片组件仍可使用。
 
 ## 显卡分配与多人使用
 

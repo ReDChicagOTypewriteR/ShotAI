@@ -11,6 +11,26 @@ export interface ImageRuntimeStatus {
   modelKind?: 'single' | 'pipeline' | 'unknown'
   missingFiles?: string[]
   runtimeError?: string
+  managedPack?: boolean
+  verified?: boolean
+  compute?: 'cuda' | 'unverified'
+}
+
+export interface ImageSetupProgress {
+  stage: 'checking' | 'copying' | 'testing'
+  copied?: number
+  total?: number
+  file?: string
+}
+
+declare global {
+  interface Window {
+    shotaiImages?: {
+      importFolder(): Promise<{ cancelled?: boolean; verified?: boolean }>
+      test(): Promise<{ verified: boolean; compute: 'cuda' | 'unverified' }>
+      onProgress(callback: (progress: ImageSetupProgress) => void): () => void
+    }
+  }
 }
 
 interface ImageGenerationResponse {

@@ -8,6 +8,7 @@ import 'element-plus/theme-chalk/dark/css-vars.css'
 import 'vue-element-plus-x/styles/index.css'
 import './styles.css'
 import './interaction.css'
+import './workbench-materials.css'
 
 const app = createApp(App)
 

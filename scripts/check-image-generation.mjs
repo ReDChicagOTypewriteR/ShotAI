@@ -1,4 +1,5 @@
 import { chromium } from 'playwright-core'
+import assert from 'node:assert/strict'
 
 const appUrl = process.env.SHOTAI_TEST_URL || 'http://127.0.0.1:5173'
 const browser = await chromium.launch({
@@ -11,7 +12,22 @@ let capturedRequest
 let capturedEditRequest
 
 try {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 960 } })
+  const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
+  let setupVerified = false
+  await page.addInitScript(() => {
+    window.shotaiImages = {
+      onProgress: () => () => {},
+      importFolder: async () => {
+        await fetch('/__test-image-import', { method: 'POST' })
+        return { verified: true }
+      },
+      test: async () => ({ verified: true, compute: 'cuda' }),
+    }
+  })
+  await page.route('**/__test-image-import', route => {
+    setupVerified = true
+    return route.fulfill({ status: 204 })
+  })
   page.on('console', (message) => {
     if (message.type() === 'error') console.error(message.text())
   })
@@ -24,6 +40,8 @@ try {
         serviceStatus: 200,
         runtimeFound: true,
         modelConfigured: true,
+        verified: setupVerified,
+        compute: setupVerified ? 'cuda' : undefined,
         modelLabel: 'FLUX.2 Klein 4B',
         modelFiles: ['flux2-klein-4b.q4_k.gguf'],
         modelDirectory: 'models/image',
@@ -260,7 +278,7 @@ try {
   const storedHistoryCount = await page.evaluate(
     () =>
       new Promise((resolve, reject) => {
-        const openRequest = indexedDB.open('shotai-local', 3)
+        const openRequest = indexedDB.open('shotai-local')
         openRequest.onerror = () => reject(openRequest.error)
         openRequest.onsuccess = () => {
           const database = openRequest.result
@@ -284,6 +302,37 @@ try {
   if ((await page.locator('.message-image-grid img').count()) !== 2) {
     throw new Error('generated conversation image did not survive reload')
   }
+
+  const preview = page.locator('.image-result-preview').last()
+  await preview.getByRole('button', { name: '对比', exact: true }).click()
+  await preview.getByRole('slider', { name: '调整前后对比位置' }).fill('35')
+  assert.ok((await preview.locator('.image-result-original').getAttribute('style')).includes('65%'))
+  await preview.getByRole('button', { name: '以原图继续' }).click()
+  await page.getByLabel('移除参考图', { exact: false }).click()
+  await preview.getByRole('button', { name: '圈选', exact: true }).click()
+  const box = await preview.locator('.image-result-surface').boundingBox()
+  assert.ok(box)
+  await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.18)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width * 0.63, box.y + box.height * 0.53, { steps: 5 })
+  await page.mouse.up()
+  await preview.getByRole('button', { name: '修改选区', exact: true }).click()
+  await page.getByText('· 已选局部编辑区域', { exact: false }).waitFor()
+  const editComposer = page.getByLabel('描述想要的画面')
+  await editComposer.fill('让选区颜色更亮')
+  await editComposer.press('Enter')
+  await page.waitForFunction(() => document.querySelectorAll('.image-result-preview').length >= 4
+    && !document.querySelector('.inline-image-generating'))
+  assert.equal(capturedEditRequest.width, 256)
+  assert.equal(capturedEditRequest.height, 256)
+
+  await page.getByRole('button', { name: '打开设置', exact: true }).click()
+  await page.getByRole('button', { name: '图片能力', exact: true }).click()
+  await page.getByText('服务已启动，尚未试出图').waitFor()
+  await page.getByRole('button', { name: '导入图片能力', exact: true }).click()
+  await page.getByText('已观察到图片进程使用 CUDA 显存').waitFor()
+  await page.screenshot({ path: '/private/tmp/shotai-150-image-settings.png' })
+  await page.keyboard.press('Escape')
 
   await page.screenshot({
     path: '/private/tmp/shotai-image-generation.png',
@@ -311,6 +360,8 @@ try {
         previewRendered: true,
         downloadAvailable: true,
         localHistoryRestored: true,
+        compareAndSelectRegion: true,
+        imageSettingsImportFlow: true,
         screenshot: '/private/tmp/shotai-image-generation.png',
       },
       null,

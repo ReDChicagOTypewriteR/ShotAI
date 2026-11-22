@@ -12,6 +12,7 @@ const platform = process.argv[2]
 if (platform && !['ubuntu', 'windows'].includes(platform)) throw new Error('平台只能是 ubuntu 或 windows')
 const packageJson = JSON.parse(await readFile(join(projectDirectory, 'package.json'), 'utf8'))
 const require = createRequire(import.meta.url)
+const runtimePins = require('../desktop/electron/image-runtime-checksums.json')
 for (const [name, configPath] of [
   ['ubuntu', 'desktop/electron/electron-builder.ubuntu-full.cjs'],
   ['windows', 'desktop/electron/electron-builder.windows.cjs'],
@@ -54,6 +55,9 @@ if (platform) {
   assert.equal(manifest.version, packageJson.version)
   assert.equal(manifest.platform, platform)
   assert.equal(manifest.modelsIncluded, false)
+  for (const [file, hash] of Object.entries(runtimePins[platform === 'ubuntu' ? 'linux' : 'windows'])) {
+    assert.equal(manifest.files[file], hash, `导入器不识别这份运行组件：${file}`)
+  }
   await access(join(target, 'README.txt'), constants.R_OK)
   const runtime = join(target, 'runtime', 'image')
   const entries = await readdir(runtime)

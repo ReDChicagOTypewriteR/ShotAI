@@ -316,6 +316,11 @@ function inferenceLoadSnapshot() {
   return scheduler.snapshot()
 }
 
+globalThis.__shotaiInferenceBusy = () => {
+  const { running, queued } = inferenceLoadSnapshot()
+  return running > 0 || queued > 0
+}
+
 function canManageRequest(request) {
   if (allowLanAdministration) return true
   return isHostRequest(request)
@@ -1320,6 +1325,10 @@ function clientIdentity(request) {
 }
 
 async function scheduleRequest(request, response, requestUrl, kind) {
+  if (globalThis.__shotaiImageSetupBusy) {
+    respondJson(response, 503, { code: 'IMAGE_SETUP_IN_PROGRESS', error: '图片模型正在试运行，请稍后重试' }, { 'Retry-After': '5' })
+    return
+  }
   const id = randomBytes(16).toString('hex')
   response.setHeader('X-ShotAI-Task-Id', id)
   const operationHeader = String(request.headers['x-shotai-operation-id'] || '')
@@ -1344,7 +1353,12 @@ async function scheduleRequest(request, response, requestUrl, kind) {
           code: cancelled ? 'CLIENT_CANCELLED' : result?.code || (success ? expectsDone ? 'MODEL_OUTPUT_COMPLETED' : 'HTTP_COMPLETED' : 'UPSTREAM_INCOMPLETE'),
           metrics: result,
         })
-        done()
+        if (cancelled && !upstreamEnded && kind === 'image' && globalThis.__shotaiRecoverCancelledImage) {
+          // Keep the image barrier until the process that may still be sampling exits.
+          void globalThis.__shotaiRecoverCancelledImage().catch(error => {
+            console.error(`无法恢复已取消的图片服务：${error.message}`)
+          }).finally(done)
+        } else done()
       }
       const controller = new AbortController()
       job.abort = () => controller.abort()
@@ -1504,6 +1518,7 @@ async function checkImageRuntime() {
 }
 
 async function getImageRuntimeStatus() {
+  const imported = globalThis.__shotaiImportedImageModel?.()
   const modelFiles = listImageModelFiles()
   const selection = selectImageModelFiles(modelFiles)
   const service = await checkImageRuntime()
@@ -1521,12 +1536,15 @@ async function getImageRuntimeStatus() {
     available: service.online,
     serviceOnline: service.online,
     serviceStatus: service.status,
-    runtimeFound,
-    modelConfigured: selection.configured,
-    modelLabel: detectedModelLabel,
-    modelFiles,
-    modelKind: selection.kind,
-    missingFiles: selection.missingFiles,
+    runtimeFound: imported?.runtimeFound ?? runtimeFound,
+    modelConfigured: imported?.configured ?? selection.configured,
+    modelLabel: imported?.label ?? detectedModelLabel,
+    modelFiles: imported?.files ?? modelFiles,
+    modelKind: imported?.kind ?? selection.kind,
+    missingFiles: imported ? [] : selection.missingFiles,
+    managedPack: Boolean(imported),
+    verified: service.online && globalThis.__shotaiImageRuntimeState?.verified === true,
+    compute: service.online ? globalThis.__shotaiImageRuntimeState?.compute : undefined,
     runtimeError: service.online
       ? ''
       : globalThis.__shotaiImageRuntimeState?.error || '',
@@ -2052,6 +2070,10 @@ const server = createServer(async (request, response) => {
       return
     }
     const desktopRestart = globalThis.__shotaiRestartImageRuntime
+    if (globalThis.__shotaiImageSetupBusy || globalThis.__shotaiImportedImageModel?.()) {
+      respondJson(response, 409, { error: '请在设置中的图片能力页面管理已导入的模型' })
+      return
+    }
     const managedByDesktop =
       typeof desktopRestart === 'function' || typeof process.send === 'function'
     if (typeof desktopRestart === 'function') {

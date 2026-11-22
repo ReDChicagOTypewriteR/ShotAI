@@ -4,10 +4,14 @@ const {
   Menu,
   Tray,
   dialog,
+  ipcMain,
   nativeImage,
   shell,
 } = require('electron')
-const { spawn, spawnSync } = require('node:child_process')
+const { spawn, spawnSync, execFile } = require('node:child_process')
+const { once } = require('node:events')
+const { setTimeout: delay } = require('node:timers/promises')
+const { activePath, getImagePackPaths, stageImagePack, activateImagePack, discardImagePack } = require('./image-pack.cjs')
 const { createServer: createNetServer } = require('node:net')
 const {
   appendFileSync,
@@ -50,6 +54,8 @@ let ollamaProcess = null
 const ollamaProcesses = new Set()
 const requestedProcessStops = new WeakMap()
 let imageProcess = null
+let activeImagePack = null
+let imageSetupActive = false
 let quitting = false
 let dataRoot = ''
 let logPath = ''
@@ -229,7 +235,7 @@ async function findPrivateOllamaUrl() {
 async function waitForEndpoint(url, child, timeout = CONTROL_TIMEOUT_MS) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
-    if (child && (child.exitCode !== null || child.signalCode !== null)) {
+    if (child && (!child.pid || child.exitCode !== null || child.signalCode !== null)) {
       throw new Error(`AI 服务启动后提前停止，代码：${child.exitCode}`)
     }
     if (await endpointOnline(url, 1_000)) return
@@ -476,15 +482,16 @@ function configuredImagePath(value) {
   return resolve(dataRoot, value)
 }
 
-function selectImageArguments() {
+function selectImageArguments(pack = activeImagePack) {
   const settings = config.imageRuntime || {}
+  const imported = getImagePackPaths(dataRoot, pack)?.files
   const files = imageFiles()
-  let full = configuredImagePath(settings.model)
-  let diffusion = configuredImagePath(settings.diffusionModel)
-  let textEncoder = configuredImagePath(settings.textEncoder)
-  let vae = configuredImagePath(settings.vae)
+  let full = imported ? imported.model : configuredImagePath(settings.model)
+  let diffusion = imported ? imported.diffusion : configuredImagePath(settings.diffusionModel)
+  let textEncoder = imported ? imported.textEncoder : configuredImagePath(settings.textEncoder)
+  let vae = imported ? imported.vae : configuredImagePath(settings.vae)
 
-  if (!full && !diffusion) {
+  if (!imported && !full && !diffusion) {
     const isComponent = (file) =>
       /qwen|text.?encoder|full.?encoder.?small.?decoder|clip|t5|vae|(?:^|[-_.])ae(?:[-_.]|$)/i.test(file.name)
     diffusion = files.find(
@@ -542,7 +549,8 @@ function selectImageArguments() {
   return { args, port }
 }
 
-function imageRuntimeDirectory() {
+function imageRuntimeDirectory(pack = activeImagePack) {
+  if (pack) return getImagePackPaths(dataRoot, pack).runtime
   for (const root of [
     join(dataRoot, 'runtime', 'image'),
     join(process.resourcesPath, 'runtime', 'image'),
@@ -555,9 +563,9 @@ function imageRuntimeDirectory() {
   return join(dataRoot, 'runtime', 'image')
 }
 
-async function startImageRuntime() {
-  const settings = selectImageArguments()
-  const runtimeDirectory = imageRuntimeDirectory()
+async function startImageRuntime(pack = activeImagePack, { requireManaged = false } = {}) {
+  const settings = selectImageArguments(pack)
+  const runtimeDirectory = imageRuntimeDirectory(pack)
   const executable = join(
     runtimeDirectory,
     process.platform === 'win32' ? 'sd-server.exe' : 'sd-server',
@@ -573,6 +581,7 @@ async function startImageRuntime() {
     return
   }
   if (await endpointOnline(`http://127.0.0.1:${settings.port}/v1/models`)) {
+    if (requireManaged) throw new Error('The image service port is already in use.')
     imageRuntimeState.state = 'online'
     imageRuntimeState.error = ''
     log('检测到已经运行的图片服务。')
@@ -597,6 +606,7 @@ async function startImageRuntime() {
   const child = spawn(executable, settings.args, {
     cwd: runtimeDirectory,
     windowsHide: true,
+    detached: process.platform !== 'win32',
     stdio: ['ignore', 'pipe', 'pipe'],
     env: process.platform === 'linux'
       ? { ...process.env, LD_LIBRARY_PATH: imageLibraryPath }
@@ -619,6 +629,7 @@ async function startImageRuntime() {
     log(`图片服务已停止，代码：${code}`)
   })
   log(`图片服务已启动：${basename(executable)}`)
+  return child
 }
 
 function stopProcess(child, reason = 'application-shutdown') {
@@ -643,11 +654,178 @@ function stopProcess(child, reason = 'application-shutdown') {
 }
 
 async function restartImageRuntime() {
-  stopProcess(imageProcess, 'image-runtime-restart')
-  imageProcess = null
+  if (imageSetupActive || globalThis.__shotaiImageSetupBusy) throw new Error('Image setup already in progress.')
+  imageRuntimeState.verified = false
+  await stopImageProcess('image-runtime-restart')
   imageRuntimeState.state = 'restarting'
   imageRuntimeState.error = ''
   await startImageRuntime()
+}
+
+async function recoverCancelledImage() {
+  if (!imageProcess) return
+  await stopImageProcess('image-task-cancelled')
+  const child = await startImageRuntime()
+  if (!child) return
+  await waitForEndpoint(new URL('/v1/models', config.imageRuntime?.url || 'http://127.0.0.1:1234').toString(), child, 120_000)
+  imageRuntimeState.state = 'online'
+}
+
+async function stopImageProcess(reason) {
+  const child = imageProcess
+  if (!child || child.exitCode !== null || child.signalCode !== null) {
+    imageProcess = null
+    return
+  }
+  const closed = once(child, 'close').then(() => true, () => true)
+  stopProcess(child, reason)
+  if (!await Promise.race([closed, delay(5_000, false, { ref: false })])) {
+    child.kill('SIGKILL')
+    if (!await Promise.race([closed, delay(3_000, false, { ref: false })])) {
+      throw new Error('The image process did not stop.')
+    }
+  }
+  if (imageProcess === child) imageProcess = null
+}
+
+function observeImageGpu(pid) {
+  if (!pid || !['linux', 'win32'].includes(process.platform)) return Promise.resolve(false)
+  return new Promise(resolve => {
+    execFile(process.platform === 'win32' ? 'nvidia-smi.exe' : 'nvidia-smi', [
+      '--query-compute-apps=pid,used_gpu_memory', '--format=csv,noheader,nounits',
+    ], { timeout: 2_000, windowsHide: true }, (error, output) => resolve(!error && output.split('\n').some(line => {
+      const [processId, memory] = line.split(',').map(value => value.trim())
+      return Number(processId) === pid && Number(memory) > 0
+    })))
+  })
+}
+
+async function testImageOutput() {
+  const base = new URL(config.imageRuntime?.url || 'http://127.0.0.1:1234')
+  if (base.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(base.hostname)) {
+    throw new Error('Image setup requires the local ShotAI image service.')
+  }
+  let gpu = await observeImageGpu(imageProcess?.pid)
+  let sample
+  try {
+    sample = setInterval(() => {
+      if (!gpu) void observeImageGpu(imageProcess?.pid).then(seen => { gpu ||= seen })
+    }, 2_500)
+    const response = await fetch(new URL('/v1/images/generations', base), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'local-image', prompt: 'A gray ceramic cup on a plain table',
+        size: '512x512', width: 512, height: 512, steps: Number(config.imageRuntime?.steps || 4), n: 1, response_format: 'b64_json' }),
+      signal: AbortSignal.timeout(180_000),
+    })
+    const body = await response.json()
+    const encoded = body?.data?.[0]?.b64_json
+    if (!response.ok || typeof encoded !== 'string' || !Buffer.from(encoded.slice(0, 24), 'base64').subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) {
+      const detail = typeof body?.error === 'string' ? body.error : body?.error?.message
+      throw new Error(detail || 'The image service did not produce a test image.')
+    }
+    gpu ||= await observeImageGpu(imageProcess?.pid)
+    imageRuntimeState.verified = true
+    imageRuntimeState.compute = gpu ? 'cuda' : 'unverified'
+    imageRuntimeState.error = ''
+    log(`图片测试出图成功，当前进程 GPU 显存观测：${imageRuntimeState.compute}`)
+    return { verified: true, compute: imageRuntimeState.compute }
+  } finally {
+    clearInterval(sample)
+  }
+}
+
+function lockImageInference() {
+  if (globalThis.__shotaiInferenceBusy?.()) throw new Error('Wait for the current inference tasks to finish.')
+  globalThis.__shotaiImageSetupBusy = true
+}
+
+async function importImageFolder(event) {
+  if (imageSetupActive) throw new Error('Image setup already in progress.')
+  if (!['linux', 'win32'].includes(process.platform) || process.arch !== 'x64') {
+    throw new Error('Image installation is available on the Windows or Ubuntu x86_64 host.')
+  }
+  imageSetupActive = true
+  let candidate
+  let committed = false
+  let runtimeChanged = false
+  const previous = activeImagePack
+  const previousStatus = { ...imageRuntimeState }
+  const report = progress => { if (!event.sender.isDestroyed()) event.sender.send('shotai:image-progress', progress) }
+  try {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: nativeText('选择图片能力包或模型文件夹', 'Select an image package or model folder'),
+      properties: ['openDirectory'],
+    })
+    if (result.canceled || !result.filePaths[0]) return { cancelled: true }
+    report({ stage: 'checking' })
+    candidate = await stageImagePack({
+      source: result.filePaths[0], dataRoot, platform: process.platform,
+      runtimeDirectory: imageRuntimeDirectory(), progress: report,
+    })
+    lockImageInference()
+    runtimeChanged = true
+    imageRuntimeState.verified = false
+    report({ stage: 'testing' })
+    await stopImageProcess('image-import')
+    const child = await startImageRuntime(candidate, { requireManaged: true })
+    if (!child) throw new Error(imageRuntimeState.error || 'The image engine could not start.')
+    const url = new URL('/v1/models', config.imageRuntime?.url || 'http://127.0.0.1:1234').toString()
+    await waitForEndpoint(url, child, 120_000)
+    await testImageOutput()
+    await activateImagePack(dataRoot, candidate)
+    activeImagePack = candidate
+    committed = true
+    imageRuntimeState.state = 'online'
+    return { verified: true }
+  } catch (error) {
+    log(`图片导入失败：${error.message}`)
+    if (runtimeChanged) {
+      try {
+        await stopImageProcess('image-import-rollback')
+        await startImageRuntime(previous)
+        Object.assign(imageRuntimeState, { verified: previousStatus.verified, compute: previousStatus.compute })
+      } catch (rollbackError) {
+        log(`恢复图片运行失败：${rollbackError.message}`)
+        throw new Error(`${error.message} — ${rollbackError.message}`)
+      }
+    }
+    throw error
+  } finally {
+    if (candidate && !committed && !imageProcess?.spawnargs?.some(arg => arg.includes(candidate.id))) {
+      await discardImagePack(dataRoot, candidate).catch(error => log(error.message))
+    }
+    globalThis.__shotaiImageSetupBusy = false
+    imageSetupActive = false
+  }
+}
+
+function registerImageActions() {
+  const authorize = (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame
+      || new URL(event.senderFrame.url).origin !== `http://127.0.0.1:${config.port}`) {
+      throw new Error('Image installation is available only from the ShotAI host window.')
+    }
+  }
+  ipcMain.handle('shotai:image-import', event => {
+    authorize(event)
+    return importImageFolder(event)
+  })
+  ipcMain.handle('shotai:image-test', async event => {
+    authorize(event)
+    if (imageSetupActive) throw new Error('Image setup already in progress.')
+    lockImageInference()
+    imageSetupActive = true
+    try {
+      imageRuntimeState.verified = false
+      return await testImageOutput()
+    } catch (error) {
+      log(`图片试运行失败：${error.message}`)
+      throw error
+    } finally {
+      globalThis.__shotaiImageSetupBusy = false
+      imageSetupActive = false
+    }
+  })
 }
 
 function serverEnvironment(configPath) {
@@ -708,7 +886,15 @@ async function startLanServer(configPath) {
   globalThis.__shotaiLanServerError = null
   globalThis.__shotaiLanServerReady = false
   globalThis.__shotaiRestartImageRuntime = restartImageRuntime
+  globalThis.__shotaiRecoverCancelledImage = recoverCancelledImage
   globalThis.__shotaiOpenLogDirectory = () => shell.openPath(runtimeLogDirectory)
+  globalThis.__shotaiImportedImageModel = () => activeImagePack && ({
+    label: activeImagePack.label,
+    files: Object.values(activeImagePack.files).map(path => basename(path)),
+    configured: Object.values(getImagePackPaths(dataRoot, activeImagePack).files).every(existsSync),
+    runtimeFound: existsSync(join(imageRuntimeDirectory(), process.platform === 'win32' ? 'sd-server.exe' : 'sd-server')),
+    kind: activeImagePack.files.model ? 'single' : 'pipeline',
+  })
 
   await import(pathToFileURL(script).href)
   const deadline = Date.now() + CONTROL_TIMEOUT_MS
@@ -755,6 +941,7 @@ function createMainWindow() {
     show: false,
     autoHideMenuBar: true,
     webPreferences: {
+      preload: join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -877,6 +1064,11 @@ app.on('second-instance', (_event, _commandLine, _workingDirectory, additionalDa
   }
 })
 app.on('before-quit', (event) => {
+  if (imageSetupActive) {
+    event.preventDefault()
+    showWindow()
+    return
+  }
   if (!forceQuit && activeModelOperation()) {
     event.preventDefault()
     quitting = false
@@ -913,9 +1105,17 @@ app.whenReady().then(async () => {
   const configPath = writeRuntimeConfig()
 
   try {
+    activeImagePack = readJson(activePath(dataRoot), null)
+    if (activeImagePack) {
+      try { getImagePackPaths(dataRoot, activeImagePack) } catch (error) {
+        log(`图片模型配置无法读取：${error.message}`)
+        activeImagePack = null
+      }
+    }
     await startOllama()
     await startImageRuntime()
     await startLanServer(configPath)
+    registerImageActions()
     createMainWindow()
     createTray()
     log(`工作台已启动：http://127.0.0.1:${config.port}`)

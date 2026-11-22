@@ -6,6 +6,9 @@ import TaskStatus from './components/TaskStatus.vue'
 import { DOCUMENT_ACCEPT, recognizeDocumentFile } from './services/fileRecognition'
 import LanguageSetting from './components/LanguageSetting.vue'
 import RuntimeSettings from './components/RuntimeSettings.vue'
+import ImageCapabilitySettings from './components/ImageCapabilitySettings.vue'
+import ImageResultPreview from './components/ImageResultPreview.vue'
+import { prepareImageRegion, type ImageRegion } from './services/image-region'
 import {
   computed,
   defineAsyncComponent,
@@ -324,6 +327,7 @@ const showReasoning = ref(false)
 const modelDrawerOpen = ref(false)
 const diagnosticsDrawerOpen = ref(false)
 const settingsDrawerOpen = ref(false)
+const settingsSection = ref<'general' | 'image'>('general')
 const knowledgeDrawerOpen = ref(false)
 const imageStudioOpen = ref(false)
 const monitorDrawerOpen = ref(false)
@@ -436,6 +440,7 @@ const attachmentFailures = ref<Array<{ id: number; file: File; message: string }
 let attachmentFailureId = 0
 const attachmentDragActive = ref(false)
 const pendingImages = ref<MessageImage[]>([])
+const pendingImageRegion = ref<{ imageId: string; region: ImageRegion }>()
 const pendingAttachments = ref<MessageAttachment[]>([])
 
 const attachmentAccept = `image/jpeg,image/png,image/webp,${DOCUMENT_ACCEPT}`
@@ -1973,13 +1978,13 @@ function switchView(view: ViewKey) {
 }
 
 function openCapability(key: CapabilityKey) {
+  if (key === 'image') {
+    openImageSettings()
+    return
+  }
   settingsDrawerOpen.value = false
   if (key === 'knowledge') {
     knowledgeDrawerOpen.value = true
-    return
-  }
-  if (key === 'image') {
-    openImageStudio()
     return
   }
   if (!ollamaConnected.value) {
@@ -1987,6 +1992,14 @@ function openCapability(key: CapabilityKey) {
     return
   }
   modelDrawerOpen.value = true
+}
+
+function openImageSettings() {
+  imageStudioOpen.value = false
+  modelDrawerOpen.value = false
+  settingsSection.value = 'image'
+  settingsDrawerOpen.value = true
+  void refreshImageRuntime()
 }
 
 function createConversation() {
@@ -2928,7 +2941,7 @@ function downloadGeneratedImage() {
 function useImageComposer() {
   if (!selectedImageProvider.value) {
     ElMessage.warning(t("请先准备图片运行组件和模型文件"))
-    openImageStudio()
+    openImageSettings()
     return
   }
   if (pendingAttachments.value.length) {
@@ -3052,6 +3065,8 @@ async function createImageInConversation(route?: ImageIntentRoute) {
       intent: pendingImages.value.length ? 'edit' : 'generate',
     } satisfies ImageIntentRoute)
   const attachedReference = pendingImages.value[0]
+  const region = pendingImageRegion.value?.imageId === attachedReference?.id
+    ? pendingImageRegion.value?.region : undefined
   const contextReference = inferredRoute.reference
   const referenceImage =
     inferredRoute.intent === 'edit'
@@ -3139,10 +3154,15 @@ async function createImageInConversation(route?: ImageIntentRoute) {
 
   try {
     const canvas = selectedImageCanvas.value
+    const localRegion = referenceImage && region
+      ? await prepareImageRegion(referenceImage.dataUrl, region)
+      : undefined
+    controller.signal.throwIfAborted()
+    const requestCanvas = localRegion ? { ...canvas, ...localRegion.dimensions } : canvas
     const result = await requestGeneratedImage(
       runtimePrompt,
       provider,
-      canvas,
+      requestCanvas,
       controller.signal,
       (progress, status) => {
         assistantMessage.generationProgress = progress
@@ -3152,17 +3172,21 @@ async function createImageInConversation(route?: ImageIntentRoute) {
         if (isMessageScrollerNearBottom()) scrollMessagesToBottom()
       },
       referenceImage
-        ? { source: referenceImage, strength: editStrength }
+        ? {
+          source: localRegion ? { ...referenceImage, dataUrl: localRegion.source } : referenceImage,
+          strength: editStrength,
+        }
         : undefined,
     )
+    const output = localRegion ? await localRegion.merge(result.dataUrl)
+      : { dataUrl: result.dataUrl, width: canvas.width, height: canvas.height }
+    controller.signal.throwIfAborted()
     const generatedImage: MessageImage = {
       id: `generated-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name: `ShotAI-${Date.now()}.png`,
       mimeType: 'image/png',
-      dataUrl: result.dataUrl,
-      width: canvas.width,
-      height: canvas.height,
-      size: dataUrlSize(result.dataUrl),
+      ...output,
+      size: dataUrlSize(output.dataUrl),
     }
     assistantMessage.images = [generatedImage]
     assistantMessage.content = referenceImage
@@ -3172,13 +3196,13 @@ async function createImageInConversation(route?: ImageIntentRoute) {
       : '图片已根据你的描述在本地生成。你可以直接继续说“再优化一下”或提出具体修改。'
     assistantMessage.generationProgress = 100
     assistantMessage.generationStatus = referenceImage ? '图片已修改' : '图片已生成'
-    generatedImageUrl.value = result.dataUrl
+    generatedImageUrl.value = output.dataUrl
     generatedImageModel.value = provider.label
     await rememberGeneratedImage(
       prompt,
       provider.label,
       imageCanvas.value,
-      result.dataUrl,
+      output.dataUrl,
     )
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
@@ -3215,6 +3239,30 @@ function downloadMessageImage(image: MessageImage) {
   link.click()
   link.remove()
   ElMessage.success(t("图片已保存"))
+}
+
+function sourceImageFor(id?: string) {
+  if (!id) return undefined
+  for (const message of activeConversationRecord.value?.messages || []) {
+    const source = message.images?.find(image => image.id === id)
+    if (source) return source
+  }
+  return undefined
+}
+
+function useImageReference(image?: MessageImage, region?: ImageRegion) {
+  if (!image || isGenerating.value) return
+  if (!selectLocalImageEditProvider()) {
+    openImageSettings()
+    return
+  }
+  if (pendingAttachments.value.length) {
+    ElMessage.warning(t('图片创作不能使用文档，请先移除已添加的文档'))
+    return
+  }
+  pendingImages.value = [image]
+  pendingImageRegion.value = region && { imageId: image.id, region }
+  useImageComposer()
 }
 
 function handleComposerResourceAction(command: string | number | object) {
@@ -5010,23 +5058,12 @@ function applyDocumentTheme(enabled: boolean) {
   document.documentElement.classList.toggle('theme-light', !enabled)
 }
 
-let ambientMotionFrame = 0
-function handleAmbientPointer(event: PointerEvent) {
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-  if (ambientMotionFrame) window.cancelAnimationFrame(ambientMotionFrame)
-  ambientMotionFrame = window.requestAnimationFrame(() => {
-    const root = document.querySelector('.shot-app') as HTMLElement | null
-    if (!root) return
-    const x = event.clientX / Math.max(1, window.innerWidth) - 0.5
-    const y = event.clientY / Math.max(1, window.innerHeight) - 0.5
-    root.style.setProperty('--ambient-x', `${(x * 24).toFixed(1)}px`)
-    root.style.setProperty('--ambient-y', `${(y * 18).toFixed(1)}px`)
-  })
-}
-
 watch(darkMode, applyDocumentTheme, { immediate: true })
 
 watch(activeConversation, () => { attachmentFailures.value = [] })
+watch(pendingImages, images => {
+  if (!images.some(image => image.id === pendingImageRegion.value?.imageId)) pendingImageRegion.value = undefined
+})
 
 watch(() => pendingAttachments.value.map((attachment) => attachment.id), (current, previous) => {
   for (const id of previous) {
@@ -5072,7 +5109,6 @@ function refreshVisibleModels() {
 onMounted(async () => {
   document.addEventListener('visibilitychange', refreshVisibleModels)
   window.addEventListener('keydown', handleGlobalKeydown)
-  window.addEventListener('pointermove', handleAmbientPointer, { passive: true })
   try {
     sidebarCollapsed.value =
       window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'
@@ -5100,8 +5136,6 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', refreshVisibleModels)
   window.removeEventListener('keydown', handleGlobalKeydown)
-  window.removeEventListener('pointermove', handleAmbientPointer)
-  if (ambientMotionFrame) window.cancelAnimationFrame(ambientMotionFrame)
   chatController?.abort()
   imageController?.abort()
   if (imageProgressTimer) window.clearInterval(imageProgressTimer)
@@ -5382,7 +5416,16 @@ onBeforeUnmount(() => {
                     :class="`has-${Math.min(item.images.length, 4)}`"
                     :aria-label="t('消息图片')"
                   >
-                    <el-image
+                    <ImageResultPreview v-if="item.images.length === 1"
+                      :src="item.images[0].dataUrl"
+                      :name="item.images[0].name"
+                      :original="sourceImageFor(item.imageSourceId)?.dataUrl"
+                      :disabled="isGenerating"
+                      @edit="region => useImageReference(item.images?.[0], region)"
+                      @restore="useImageReference(sourceImageFor(item.imageSourceId))"
+                      @download="downloadMessageImage(item.images[0])"
+                    />
+                    <template v-else><el-image
                       v-for="(image, imageIndex) in item.images"
                       :key="image.id"
                       :src="image.dataUrl"
@@ -5393,7 +5436,7 @@ onBeforeUnmount(() => {
                       :initial-index="imageIndex"
                       preview-teleported
                       fit="contain"
-                    />
+                    /></template>
                   </div>
                   <div
                     v-if="item.attachments?.length"
@@ -5851,7 +5894,8 @@ onBeforeUnmount(() => {
                 <div class="composer-reference-copy">
                   <strong>{{ t("参考图") }}</strong>
                   <small>
-                    {{ pendingImages[0].width }}×{{ pendingImages[0].height }} {{ t("· 修改后仍保留原图") }} </small>
+                    {{ pendingImages[0].width }}×{{ pendingImages[0].height }}
+                    {{ pendingImageRegion ? t('· 已选局部编辑区域') : t("· 修改后仍保留原图") }} </small>
                 </div>
                 <label class="composer-strength-control">
                   <span> {{ t("改动幅度") }} <strong>{{ Math.round(imageEditStrength * 100) }}%</strong>
@@ -6469,7 +6513,7 @@ onBeforeUnmount(() => {
                   >
                     <span>{{ fileName }}</span>
                     <el-button
-                      v-if="systemInfo.canManage"
+                      v-if="systemInfo.canManage && !imageRuntime.managedPack"
                       text
                       type="danger"
                       size="small"
@@ -7000,7 +7044,7 @@ onBeforeUnmount(() => {
         v-model="settingsDrawerOpen"
         class="product-drawer settings-drawer"
         :title="t('设置')"
-        size="min(620px, 94vw)"
+        size="100%"
         append-to-body
       >
         <template #header>
@@ -7018,8 +7062,23 @@ onBeforeUnmount(() => {
           </div>
         </template>
 
+        <div class="settings-workspace">
+          <nav class="settings-navigation" :aria-label="t('设置')">
+            <button type="button" :aria-pressed="settingsSection === 'general'" @click="settingsSection = 'general'">
+              <el-icon><Setting /></el-icon>{{ t('常规设置') }}
+            </button>
+            <button type="button" :aria-pressed="settingsSection === 'image'" @click="openImageSettings">
+              <el-icon><Picture /></el-icon>{{ t('图片能力') }}
+            </button>
+          </nav>
+          <ImageCapabilitySettings v-show="settingsSection === 'image'"
+            :runtime="imageRuntime" :can-manage="systemInfo.canManage" :refreshing="imageRuntimeChecking"
+            @refresh="refreshImageRuntime"
+            @diagnostics="settingsDrawerOpen = false; diagnosticsDrawerOpen = true"
+          />
         <div
           v-if="activeConversationRecord"
+          v-show="settingsSection === 'general'"
           class="drawer-content settings-content"
         >
           <section class="settings-section">
@@ -7304,6 +7363,7 @@ onBeforeUnmount(() => {
           </section>
 
           <el-button class="report-button" plain @click="resetConversationSettings"> {{ t("恢复默认设置") }} </el-button>
+        </div>
         </div>
       </el-drawer>
 
