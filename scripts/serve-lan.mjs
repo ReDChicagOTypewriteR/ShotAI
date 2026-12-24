@@ -1116,6 +1116,21 @@ function finishModelOperation(token, succeeded, message = '') {
   }
 }
 
+function imageResponseOutcome(chunks, status) {
+  if (status >= 400) return { code: 'IMAGE_RUNTIME_HTTP_ERROR' }
+  if (!chunks) return { code: 'IMAGE_RESPONSE_TOO_LARGE' }
+  try {
+    const result = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if (result?.error) return { code: 'IMAGE_RUNTIME_ERROR' }
+    const image = result?.data?.[0]
+    const hasImage = [image?.b64_json, image?.url, result?.images?.[0]]
+      .some(value => typeof value === 'string' && value.trim())
+    return { code: hasImage ? undefined : 'IMAGE_OUTPUT_MISSING' }
+  } catch {
+    return { code: 'IMAGE_RESPONSE_INVALID' }
+  }
+}
+
 function proxyLocalService(
   request,
   response,
@@ -1135,14 +1150,19 @@ function proxyLocalService(
   let upstreamEnded = false
   let completed = false
   const outcome = options.inference ? new InferenceOutcome() : null
-  const complete = () => {
+  let imageChunks = options.image ? [] : null
+  let imageBytes = 0
+  const complete = (failure) => {
     if (completed) return
     completed = true
-    options.onComplete?.(upstreamEnded, outcome?.finish())
+    const result = failure || (options.image && upstreamEnded
+      ? imageResponseOutcome(imageChunks, upstreamResponse.statusCode)
+      : outcome?.finish())
+    options.onComplete?.(upstreamEnded, result)
   }
   const failUpstream = (error) => {
     finishModelOperation(operation, false, `AI 服务连接中断：${error.message}`)
-    complete()
+    complete(options.image ? { code: 'IMAGE_RUNTIME_CONNECTION_FAILED' } : undefined)
     if (response.destroyed) return
     if (response.headersSent) {
       response.destroy(error)
@@ -1188,6 +1208,11 @@ function proxyLocalService(
     (proxyResponse) => {
       upstreamResponse = proxyResponse
       if (outcome) proxyResponse.on('data', chunk => outcome.push(chunk))
+      if (imageChunks) proxyResponse.on('data', chunk => {
+        imageBytes += chunk.length
+        if (imageBytes > 32 * 1024 * 1024) imageChunks = null
+        else imageChunks?.push(chunk)
+      })
       proxyResponse.once('end', () => { upstreamEnded = true })
       proxyResponse.once('aborted', () => failUpstream(new Error('AI 服务在响应完成前断开连接')))
       proxyResponse.once('error', failUpstream)
@@ -1309,14 +1334,19 @@ function proxyImageDirect(request, response, requestUrl, onComplete, body) {
     targetUrl: imageRuntimeUrl,
     proxyName: 'shotai-image',
     serviceLabel: '图片创作服务',
-    onComplete, body,
+    onComplete, body, image: Boolean(onComplete),
   })
 }
 
 function proxyImageRuntime(request, response, requestUrl) {
-  if (request.method === 'POST' && /^\/image\/(?:v1\/images\/(generations|edits)|sdapi\/v1\/(img2img|txt2img))$/.test(requestUrl.pathname)) {
+  const path = requestUrl.pathname
+  if (request.method === 'POST' && ['/image/v1/images/generations', '/image/sdapi/v1/txt2img'].includes(path)) {
     scheduleRequest(request, response, requestUrl, 'image')
-  } else proxyImageDirect(request, response, requestUrl)
+  } else if (request.method === 'GET' && path === '/image/v1/models') {
+    proxyImageDirect(request, response, requestUrl)
+  } else {
+    respondJson(response, 404, { code: 'IMAGE_ROUTE_UNAVAILABLE', error: '图片服务仅提供文生图' })
+  }
 }
 
 function clientIdentity(request) {
@@ -1339,7 +1369,8 @@ async function scheduleRequest(request, response, requestUrl, kind) {
   const updateTask = (state, details) => inferenceTasks.update(id, state, details)
   const job = { client: clientIdentity(request), kind, ready: false, modelBytes: 0, context: 4096,
     start(done) {
-      updateTask('running', { model: job.model, runtimeId: runtimeFor(job).id, requestOptions: job.requestOptions })
+      const runtimeId = kind === 'image' ? 'image' : runtimeFor(job).id
+      updateTask('running', { model: job.model, runtimeId, requestOptions: job.requestOptions })
       if (kind === 'text') residentOptions.set(runtimeFor(job).id, { model: job.model, context: job.context, parallel: runtimeFor(job).parallel })
       let finished = false
       const finish = (upstreamEnded = false, result) => {
@@ -1349,7 +1380,7 @@ async function scheduleRequest(request, response, requestUrl, kind) {
         const cancelled = task.state === 'cancel-requested'
         const success = upstreamEnded && response.statusCode < 400 && !result?.code && (!expectsDone || result?.done)
         updateTask(cancelled ? 'connection-closed' : success ? 'completed' : 'failed', {
-          httpStatus: response.headersSent ? response.statusCode : undefined, model: job.model, runtimeId: job.runtimeId,
+          httpStatus: response.headersSent ? response.statusCode : undefined, model: job.model, runtimeId,
           code: cancelled ? 'CLIENT_CANCELLED' : result?.code || (success ? expectsDone ? 'MODEL_OUTPUT_COMPLETED' : 'HTTP_COMPLETED' : 'UPSTREAM_INCOMPLETE'),
           metrics: result,
         })
@@ -1366,7 +1397,14 @@ async function scheduleRequest(request, response, requestUrl, kind) {
         if (kind === 'image') {
           // The image barrier owns the slot; release idle LLM residency before diffusion.
           for (const instance of runtimeInstances) {
-            const ps = await runtimeJson(instance.url, '/api/ps', { signal: controller.signal })
+            let ps
+            try {
+              ps = await runtimeJson(instance.url, '/api/ps', { signal: controller.signal })
+            } catch (error) {
+              if (controller.signal.aborted) throw error
+              console.warn(`[image] 任务 ${id} 无法读取 Ollama 实例 ${instance.id} 的驻留状态${error.status ? `（HTTP ${error.status}）` : ''}，继续请求图片服务。`)
+              continue
+            }
             for (const model of ps.models || []) {
               await runtimeJson(instance.url, '/api/generate', { body: { model: model.name || model.model, keep_alive: 0, stream: false }, signal: controller.signal, timeout: 30000 })
             }
@@ -1378,8 +1416,10 @@ async function scheduleRequest(request, response, requestUrl, kind) {
           ? proxyImageDirect(request, response, requestUrl, finish, job.body)
           : proxyOllamaDirect(request, response, requestUrl, finish, job.body, new URL(runtimeFor(job).url))
       })().catch((error) => {
-        if (!response.destroyed) respondJson(response, 502, { code: 'GPU_TASK_PREPARE_FAILED', error: error.message })
-        finish()
+        if (controller.signal.aborted || response.destroyed) { finish(); return }
+        const code = 'GPU_TASK_PREPARE_FAILED'
+        respondJson(response, 502, { code, error: kind === 'image' ? `无法为图片任务释放显存：${error.message}` : error.message })
+        finish(false, { code })
       })
     } }
   if (!scheduler.enqueue(job)) {
@@ -1509,7 +1549,9 @@ async function checkImageRuntime() {
       createServiceTarget(imageRuntimeUrl, '/v1/models'),
       { signal: controller.signal },
     )
-    return { online: response.ok, status: response.status }
+    const body = response.ok ? await response.json().catch(() => null) : null
+    return { online: Array.isArray(body?.data) && body.data.some(model => typeof model?.id === 'string' && model.id),
+      status: response.status }
   } catch {
     return { online: false, status: 0 }
   } finally {
@@ -1531,7 +1573,7 @@ async function getImageRuntimeStatus() {
       ? 'FLUX.2 Klein 9B'
       : modelFiles.some((name) => /flux.?2.*klein/i.test(name))
         ? 'FLUX.2 Klein 4B'
-        : imageRuntimeConfig.modelLabel || '本地图片模型'
+        : selection.single || imageRuntimeConfig.modelLabel || '本地图片模型'
   return {
     available: service.online,
     serviceOnline: service.online,

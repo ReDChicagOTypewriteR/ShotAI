@@ -1047,6 +1047,12 @@ button {
 
 .formatted-answer {
   min-width: 0;
+.formatted-answer .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-block: 0.15em;
+}
+
   white-space: normal;
 }
 
@@ -5709,6 +5715,15 @@ button {
   background: var(--surface-hover);
   border-color: var(--border-strong);
   transform: translateY(-2px);
+.message-stage .elx-bubble__content-wrapper {
+  --elx-bubble-content-max-width: 100%;
+}
+
+.message-stage .elx-bubble--start .elx-bubble__content {
+  width: 100%;
+  min-width: 0;
+}
+
 }
 
 .composer-shell {
@@ -6018,11 +6033,16 @@ button {
   .shot-app.sidebar-collapsed .main-shell { margin-left: 84px; }
 }
 
-/* Split the conversation across a wider reading stage. User prompts anchor to
- * the right, while ShotAI answers keep a stable, readable column on the left. */
-.message-stage {
-  width: min(1160px, calc(100% - 72px));
-  max-width: 1160px;
+/* Use the width left by the sidebar for the conversation and composer. */
+.chat-workspace {
+  --chat-inline-gutter: clamp(12px, 2vw, 40px);
+}
+
+.message-stage,
+.composer-shell {
+  width: calc(100% - var(--chat-inline-gutter) - var(--chat-inline-gutter));
+  max-width: none;
+  box-sizing: border-box;
 }
 
 .message-stage .elx-bubble-list__list {
@@ -6044,16 +6064,18 @@ button {
 }
 
 .message-stage .elx-bubble--start .elx-bubble__content-wrapper {
-  width: min(72%, 780px);
-  max-width: min(72%, 780px);
-  flex: 0 1 780px;
-  align-items: flex-start;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: stretch;
 }
 
 .message-stage .elx-bubble--end .elx-bubble__content-wrapper {
-  width: min(58%, 640px);
-  max-width: min(58%, 640px);
-  flex: 0 1 640px;
+  width: min(66%, 780px);
+  max-width: min(66%, 780px);
+  min-width: 0;
+  flex: 0 1 auto;
   align-items: flex-end;
 }
 
@@ -6077,27 +6099,9 @@ button {
   justify-content: flex-end;
 }
 
-@media (max-width: 1024px) {
-  .message-stage {
-    width: min(100% - 48px, 940px);
-  }
-
-  .message-stage .elx-bubble--start .elx-bubble__content-wrapper {
-    width: min(80%, 740px);
-    max-width: min(80%, 740px);
-  }
-
-  .message-stage .elx-bubble--end .elx-bubble__content-wrapper {
-    width: min(72%, 620px);
-    max-width: min(72%, 620px);
-  }
-}
-
 @media (max-width: 760px) {
-  .message-stage {
-    width: calc(100% - 24px);
-    padding-top: 18px;
-  }
+  .chat-workspace { --chat-inline-gutter: 8px; }
+  .message-stage { padding-top: 18px; }
 
   .message-stage .elx-bubble-list__list {
     gap: 18px;
@@ -6105,14 +6109,9 @@ button {
     padding-left: 2px;
   }
 
-  .message-stage .elx-bubble--start .elx-bubble__content-wrapper {
-    width: 100%;
-    max-width: 100%;
-  }
-
   .message-stage .elx-bubble--end .elx-bubble__content-wrapper {
-    width: 88%;
-    max-width: 88%;
+    width: 92%;
+    max-width: 92%;
   }
 }
 .import-failure-panel {

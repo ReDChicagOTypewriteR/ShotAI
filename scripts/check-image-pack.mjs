@@ -52,6 +52,13 @@ try {
     const second = await stageImagePack({ ...options, source: models, runtimeDirectory: paths.runtime })
     assert.equal(getImagePackPaths(dataRoot, second).runtime, paths.runtime)
     await discardImagePack(dataRoot, second)
+    if (platform === 'linux') {
+      const bundled = await stageImagePack({ ...options, runtimeDirectory: paths.runtime, runtimeBundled: true })
+      const stored = JSON.parse(JSON.stringify(bundled))
+      assert.equal(getImagePackPaths(dataRoot, stored).runtime, null)
+      assert.deepEqual(await readdir(join(dataRoot, 'image-packs', bundled.id)), ['models'])
+      await discardImagePack(dataRoot, bundled)
+    }
     assert.deepEqual(JSON.parse(await readFile(activePath(dataRoot), 'utf8')), first)
   }
   console.log('Image packs: Ubuntu and Windows folder import, missing components, pinned runtime, rollback, and runtime reuse passed.')

@@ -39,17 +39,17 @@ ShotAI 不使用固定的模型白名单。实际兼容性由模型格式、运�
 
 Embedding 模型是可选项。未配置时，资料库仍可使用关键词检索。
 
-## 图片生成与修改
+## 图片生成
 
 图片模型通过本地图片运行组件执行，不经过 Ollama。
 
 | 厂商 / 组织 | 代表系列 | 说明 |
 | --- | --- | --- |
-| Black Forest Labs | FLUX.2 Klein 4B / 9B GGUF | 支持文字生成图片和参考图修改；部分版本需要文本编码器与 VAE |
+| Black Forest Labs | FLUX.2 Klein 4B / 9B GGUF | 支持文字生成图片；部分版本需要文本编码器与 VAE |
 | Stability AI | Stable Diffusion、SDXL、SD3 兼容版本 | 能力取决于模型结构和本地运行组件 |
 | 社区模型 | Juggernaut、DreamShaper 等兼容版本 | 适用于写实、插画和风格化任务 |
 
-Windows 和 Ubuntu 主安装包均不包含图片运行组件或图片模型。图片功能需另装对应平台的可选扩展；Ubuntu 扩展面向 Ubuntu 22.04 x86_64、CUDA 12 和 NVIDIA V100（sm_70）构建，其他 NVIDIA 架构需使用匹配的运行组件。
+Ubuntu 1.5.1 起，主安装包内置面向 Ubuntu 22.04 x86_64、CUDA 12 和 NVIDIA V100（sm_70）的图片运行组件。Windows 提供可选的图片运行扩展。两个平台均需单独导入图片模型。
 
 ## 导入原则
 

@@ -8,7 +8,6 @@ import LanguageSetting from './components/LanguageSetting.vue'
 import RuntimeSettings from './components/RuntimeSettings.vue'
 import ImageCapabilitySettings from './components/ImageCapabilitySettings.vue'
 import ImageResultPreview from './components/ImageResultPreview.vue'
-import { prepareImageRegion, type ImageRegion } from './services/image-region'
 import {
   computed,
   defineAsyncComponent,
@@ -63,8 +62,7 @@ import {
 } from 'vue-element-plus-x'
 import type { UploadFile, UploadFiles, UploadUserFile } from 'element-plus'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import DOMPurify from 'dompurify'
-import { marked } from 'marked'
+import { renderAnswerText } from './services/answerMarkdown'
 import {
   calculateFileSha256,
   chatWithOllama,
@@ -144,7 +142,6 @@ import type {
 } from './services/knowledge'
 import {
   deleteImageModelFile,
-  editImageWithLocalRuntime,
   generateImageWithLocalRuntime,
   getImageRuntimeStatus,
   restartImageRuntime,
@@ -169,7 +166,6 @@ type ModelStatus = 'ready' | 'sleeping' | 'checking'
 type OllamaConnectionState = 'checking' | 'online' | 'degraded' | 'offline'
 type ImageCanvas = 'square' | 'landscape' | 'portrait'
 type ComposerMode = 'chat' | 'image'
-type ImageConversationIntent = 'chat' | 'generate' | 'edit'
 
 interface RagSource {
   id: string
@@ -247,18 +243,6 @@ interface DemoMessage {
   taskWarnings?: string[]
   imagePrompt?: string
   imageSourceId?: string
-}
-
-interface ImageConversationContext {
-  image: MessageImage
-  prompt: string
-  messageId: number
-}
-
-interface ImageIntentRoute {
-  intent: ImageConversationIntent
-  reference?: ImageConversationContext
-  strength?: number
 }
 
 interface LocalModel {
@@ -347,7 +331,6 @@ const imagePrompt = ref('')
 const AUTO_IMAGE_PROVIDER_ID = 'auto'
 const imageModelId = ref(AUTO_IMAGE_PROVIDER_ID)
 const imageCanvas = ref<ImageCanvas>('square')
-const imageEditStrength = ref(0.55)
 const imageGenerating = ref(false)
 const imageProgress = ref(0)
 const imageStatus = ref('')
@@ -440,7 +423,6 @@ const attachmentFailures = ref<Array<{ id: number; file: File; message: string }
 let attachmentFailureId = 0
 const attachmentDragActive = ref(false)
 const pendingImages = ref<MessageImage[]>([])
-const pendingImageRegion = ref<{ imageId: string; region: ImageRegion }>()
 const pendingAttachments = ref<MessageAttachment[]>([])
 
 const attachmentAccept = `image/jpeg,image/png,image/webp,${DOCUMENT_ACCEPT}`
@@ -789,115 +771,22 @@ const selectedImageCanvas = computed(
 
 const imageGenerationTerms =
   /(?:生成|创建|创作|制作|设计|绘制|画|出)(?:一|1)?(?:张|幅|个)?[^。！？\n]{0,24}(?:图片|图像|照片|海报|插画|头像|壁纸|封面|logo|图标|画面|宣传图|效果图|漫画|场景|概念图)|(?:帮我|请|给我)[^。！？\n]{0,8}(?:画|绘制|出图)|(?:generate|create|draw|make|design)\s+(?:an?\s+)?(?:image|picture|photo|poster|illustration|logo|wallpaper)/i
-const imageEditTerms =
-  /(?:修改|优化|调整|润色|重做|重绘|改成|换成|替换|去掉|移除|删除|增加|添加|加一点|加些|减少|增强|调亮|调暗|换背景|改颜色|变成|变得|让(?:它|画面|图片)?.{0,8}更|保留构图|二次优化|继续优化|edit|modify|refine|retouch|change|replace|remove|add)/i
-const imageContextTerms =
-  /(?:这|那|上面|上一张|刚才|前面|原来|当前|现有|生成的|上传的)(?:一张|张|幅|个)?(?:图片|图像|照片|图|画面)|(?:this|that|previous|last)\s+(?:image|picture|photo)/i
 const imageExplanationTerms =
   /^(?:如何|怎么|为什么|什么是|介绍|解释|说明|教程|哪些|哪个).{0,28}(?:生成|创作|制作|修改|编辑).{0,12}(?:图片|图像|照片|模型)/i
 
-function latestConversationImageContext(
-  conversation = activeConversationRecord.value,
-): ImageConversationContext | undefined {
-  if (!conversation) return undefined
-  for (let index = conversation.messages.length - 1; index >= 0; index -= 1) {
-    const message = conversation.messages[index]
-    if (!message.images?.[0]) continue
-    const previousUserPrompt = conversation.messages
-      .slice(0, index)
-      .reverse()
-      .find((item) => item.role === 'user')?.content
-    return {
-      image: message.images[0],
-      prompt:
-        message.imagePrompt ||
-        (message.role === 'user' ? message.content : previousUserPrompt) ||
-        '上一张图片',
-      messageId: message.id,
-    }
-  }
-  return undefined
-}
-
-function inferImageConversationIntent(
-  input: string,
-  hasPendingImage = pendingImages.value.length > 0,
-  previousImage = latestConversationImageContext(),
-): ImageIntentRoute {
+function isImageGenerationRequest(input: string) {
   const text = input.trim()
-  if (!text || imageExplanationTerms.test(text)) return { intent: 'chat' }
-
-  const explicitEdit = imageEditTerms.test(text)
-  const explicitContext = imageContextTerms.test(text)
-  const visualEditHint =
-    /(?:图片|图像|照片|画面|原图|构图|主体|背景|前景|人物|物体|风格|颜色|色调|蓝|红|绿|黄|紫|黑|白|亮|暗|光|影|清晰|模糊|自然)/.test(
-      text,
-    )
-  const followUpEdit =
-    Boolean(previousImage) &&
-    !/(?:代码|文本|回答|文档|方案|文章|内容|摘要)/.test(text) &&
-    /^(?:再|继续|然后|另外|同时|顺便|接着|还要|稍微|一点)/.test(text) &&
-    /(?:蓝|红|绿|黄|紫|黑|白|亮|暗|冷|暖|大|小|多|少|清晰|自然|细节|背景|主体|风格|颜色|光|影|加|减|改|换|去|优化)/.test(
-      text,
-    )
-  const similarImageRequest =
-    Boolean(previousImage) &&
-    !/(?:代码|文本|回答|文档|方案|文章|内容|摘要)/.test(text) &&
-    /(?:生成|制作|画|绘制|做).{0,10}(?:类似|相似|同款|同风格)|(?:照着|参考).{0,10}(?:生成|制作|画|绘制|做)/.test(
-      text,
-    )
-
-  if (
-    (explicitEdit &&
-      (hasPendingImage ||
-        explicitContext ||
-        (Boolean(previousImage) && visualEditHint))) ||
-    followUpEdit ||
-    similarImageRequest ||
-    (hasPendingImage && imageGenerationTerms.test(text))
-  ) {
-    const subtle = /(?:一点|一些|稍微|微调|轻微|自然些|继续优化|二次优化)/.test(text)
-    const extensive = /(?:完全|彻底|大幅|重做|重绘|全部|整体换成)/.test(text)
-    return {
-      intent: 'edit',
-      reference: previousImage,
-      strength: subtle ? 0.32 : extensive ? 0.72 : undefined,
-    }
-  }
-
-  if (imageGenerationTerms.test(text)) return { intent: 'generate' }
-  if (explicitEdit && explicitContext) {
-    return { intent: 'edit', reference: previousImage }
-  }
-  return { intent: 'chat' }
+  return Boolean(text)
+    && !pendingImages.value.length
+    && !pendingAttachments.value.length
+    && !imageExplanationTerms.test(text)
+    && imageGenerationTerms.test(text)
 }
 
-const composerImageIntent = computed(() => {
-  if (composerMode.value === 'image') {
-    return pendingImages.value.length ? 'edit' : 'generate'
-  }
-  return inferImageConversationIntent(senderText.value).intent
-})
-
-const composerIntentLabel = computed(() => {
-  if (composerImageIntent.value === 'generate') {
-    return selectedImageProvider.value
-      ? t("将自动生成图片 · {0}", [selectedImageProvider.value.label])
-      : t("识别为图片生成 · 尚未准备图片模型")
-  }
-  if (composerImageIntent.value === 'edit') {
-    const hasReference =
-      pendingImages.value.length > 0 || Boolean(latestConversationImageContext())
-    if (!hasReference) return t("识别为图片修改 · 请先提供一张图片")
-    const provider = imageProviderOptions.value.find(
-      (item) => item.kind === 'local-runtime',
-    )
-    return provider
-      ? t("将继续修改{0} · {1}", [pendingImages.value.length ? '上传的图片' : '上一张图片', provider.label])
-      : t("识别为图片修改 · 尚未准备本地图片模型")
-  }
-  return ''
-})
+const composerImageIntent = computed(() => isImageGenerationRequest(senderText.value))
+const composerIntentLabel = computed(() => selectedImageProvider.value
+  ? t('将自动生成图片 · {0}', [selectedImageProvider.value.label])
+  : t('识别为图片生成 · 尚未准备图片模型'))
 
 const selectedKnowledgeBase = computed(() =>
   knowledgeBases.value.find(
@@ -1243,7 +1132,7 @@ const importCapabilityLabel = computed(() => {
   if (importMode.value === 'image') {
     return importRuntimePending.value
       ? t("模型文件完整，等待图片运行组件")
-      : t("可以生成图片和修改图片")
+      : t("可以生成图片")
   }
   const capabilities = importDetectedCapabilities.value
   if (capabilities.includes('vision')) return t("可以聊天和识别图片")
@@ -1251,45 +1140,6 @@ const importCapabilityLabel = computed(() => {
   if (capabilities.includes('thinking')) return t("可以聊天并显示回答思路")
   return t("可以正常聊天")
 })
-
-function escapeHtml(value: string) {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;')
-}
-
-const answerMarkdownRenderer = new marked.Renderer()
-answerMarkdownRenderer.code = ({ text, lang }) => {
-  const language = escapeHtml((lang || '代码').split(/\s+/)[0])
-  return [
-    '<div class="answer-code">',
-    '<div class="answer-code-heading">',
-    `<span>${language}</span>`,
-    '<button type="button" data-copy-code>复制代码</button>',
-    '</div>',
-    `<pre><code>${escapeHtml(text)}</code></pre>`,
-    '</div>',
-  ].join('')
-}
-
-function renderAnswerText(value: string) {
-  const html = marked.parse(
-    value.replace(/^[\u200B\u200C\u200D\u200E\u200F\uFEFF]/, ''),
-    {
-      renderer: answerMarkdownRenderer,
-      gfm: true,
-      breaks: true,
-      async: false,
-    },
-  ) as string
-  return DOMPurify.sanitize(html, {
-    USE_PROFILES: { html: true },
-    FORBID_TAGS: ['img', 'iframe', 'video', 'audio', 'style'],
-  })
-}
 
 function getErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : '发生未知错误'
@@ -2526,34 +2376,7 @@ function pendingFileCount() {
 async function addMessageFiles(files: File[]) {
   if (attachmentProcessing.value || isGenerating.value) return
   if (composerMode.value === 'image') {
-    if (!selectLocalImageEditProvider()) {
-      ElMessage.warning(t("这台主机还没有准备可以修改图片的本地组件"))
-      openImageStudio()
-      return
-    }
-    const imageFile = files.find((file) => file.type.startsWith('image/'))
-    if (!imageFile) {
-      ElMessage.warning(t("图片修改只能添加一张 JPG、PNG 或 WebP 图片"))
-      return
-    }
-    if (files.filter((file) => file.type.startsWith('image/')).length > 1) {
-      ElMessage.warning(t("图片修改一次只能使用一张参考图，已选择第一张"))
-    }
-    attachmentProcessing.value = true
-    try {
-      const preparedImage = await prepareMessageImage(imageFile)
-      pendingImages.value = [preparedImage]
-      pendingAttachments.value = []
-      const ratio = preparedImage.width / preparedImage.height
-      imageCanvas.value =
-        ratio > 1.15 ? 'landscape' : ratio < 0.87 ? 'portrait' : 'square'
-      ElMessage.success(t("参考图已添加，请描述想要的修改"))
-    } catch (error) {
-      ElMessage.error(getErrorMessage(error))
-      await saveModelImportFailureLog('图片模型文件校验', error)
-    } finally {
-      attachmentProcessing.value = false
-    }
+    ElMessage.warning(t('图片生成只使用文字描述'))
     return
   }
   const remaining = MAX_MESSAGE_ATTACHMENT_COUNT - pendingFileCount()
@@ -2788,13 +2611,10 @@ async function requestGeneratedImage(
   canvas: (typeof imageCanvasOptions)[number],
   signal: AbortSignal,
   update: (progress: number, status: string) => void,
-  edit?: { source: MessageImage; strength: number },
 ) {
   if (provider.kind === 'local-runtime') {
     let currentProgress = 5
-    const runningStatus = edit
-      ? '正在参考原图进行修改，第一次会稍慢'
-      : '正在载入并绘制，第一次会稍慢'
+    const runningStatus = '正在载入并绘制，第一次会稍慢'
     update(currentProgress, runningStatus)
     imageProgressTimer = window.setInterval(() => {
       currentProgress = Math.min(
@@ -2804,16 +2624,6 @@ async function requestGeneratedImage(
       )
       update(currentProgress, runningStatus)
     }, 800)
-    if (edit) {
-      return editImageWithLocalRuntime(prompt, edit.source.dataUrl, {
-        signal,
-        width: canvas.width,
-        height: canvas.height,
-        strength: edit.strength,
-        steps: /z.?image/i.test(provider.modelId) ? 8 : 12,
-        cfgScale: 1,
-      })
-    }
     return generateImageWithLocalRuntime(prompt, {
       signal,
       width: canvas.width,
@@ -2944,17 +2754,8 @@ function useImageComposer() {
     openImageSettings()
     return
   }
-  if (pendingAttachments.value.length) {
-    ElMessage.warning(t("图片创作不能使用文档，请先移除已添加的文档"))
-    return
-  }
-  if (pendingImages.value.length > 1) {
-    ElMessage.warning(t("图片修改一次只能使用一张参考图，请先移除多余图片"))
-    return
-  }
-  if (pendingImages.value.length && !selectLocalImageEditProvider()) {
-    ElMessage.warning(t("这台主机还没有准备可以修改图片的本地组件"))
-    openImageStudio()
+  if (pendingFileCount()) {
+    ElMessage.warning(t('图片生成只使用文字描述，请先移除附件'))
     return
   }
   composerMode.value = 'image'
@@ -2963,15 +2764,6 @@ function useImageComposer() {
     resizeComposer()
     focusSenderEnd()
   })
-}
-
-function selectLocalImageEditProvider() {
-  const localProvider = imageProviderOptions.value.find(
-    (provider) => provider.kind === 'local-runtime',
-  )
-  if (!localProvider) return false
-  imageModelId.value = localProvider.id
-  return true
 }
 
 function leaveImageComposer() {
@@ -2985,25 +2777,9 @@ function dataUrlSize(dataUrl: string) {
   return Math.max(0, Math.floor((payload.length * 3) / 4))
 }
 
-function buildContextAwareImageEditPrompt(
-  instruction: string,
-  previousPrompt = '',
-) {
-  const base = previousPrompt.trim()
-  return [
-    '请保留参考图中未被明确要求改变的主体、构图、视角和整体风格。',
-    base && base !== '上一张生成的图片' ? `原始画面描述：${base}` : '',
-    `本次修改要求：${instruction}`,
-    '只执行本次要求，并让修改后的画面自然、完整、细节一致。',
-  ]
-    .filter(Boolean)
-    .join('\n')
-}
-
 function appendImageIntentNotice(
   prompt: string,
   content: string,
-  referenceImage?: MessageImage,
 ) {
   const conversation = activeConversationRecord.value
   if (!conversation) return
@@ -3017,7 +2793,6 @@ function appendImageIntentNotice(
     variant: 'filled',
     content: prompt,
     time: nowTime(),
-    images: referenceImage ? [{ ...referenceImage }] : undefined,
     generationType: 'image',
   })
   conversation.messages.push({
@@ -3045,64 +2820,25 @@ function appendImageIntentNotice(
   scheduleWorkspaceSave()
 }
 
-async function createImageInConversation(route?: ImageIntentRoute) {
+async function createImageInConversation() {
   const prompt = senderText.value.trim()
   if (!prompt) {
     ElMessage.warning(t("请先写下想要的画面"))
     return
   }
-  if (pendingAttachments.value.length) {
-    ElMessage.warning(t("图片创作不能使用文档，请先移除文档附件"))
+  if (pendingFileCount()) {
+    ElMessage.warning(t('图片生成只使用文字描述，请先移除附件'))
     return
   }
-  if (pendingImages.value.length > 1) {
-    ElMessage.warning(t("图片修改一次只能使用一张参考图"))
-    return
-  }
-  const inferredRoute =
-    route ??
-    ({
-      intent: pendingImages.value.length ? 'edit' : 'generate',
-    } satisfies ImageIntentRoute)
-  const attachedReference = pendingImages.value[0]
-  const region = pendingImageRegion.value?.imageId === attachedReference?.id
-    ? pendingImageRegion.value?.region : undefined
-  const contextReference = inferredRoute.reference
-  const referenceImage =
-    inferredRoute.intent === 'edit'
-      ? attachedReference || contextReference?.image
-      : undefined
-  if (inferredRoute.intent === 'edit' && !referenceImage) {
-    appendImageIntentNotice(
-      prompt,
-      '我识别到你想继续修改图片，但当前对话里还没有可用的上一张图片。请先上传一张参考图，或者先让我生成一张图片，再直接说“再加一点蓝色”之类的修改要求。',
-    )
-    return
-  }
-  const provider = referenceImage
-    ? imageProviderOptions.value.find(
-        (item) => item.kind === 'local-runtime',
-      )
-    : selectedImageProvider.value
+  const provider = selectedImageProvider.value
   if (!provider) {
-    appendImageIntentNotice(
-      prompt,
-      referenceImage
-        ? '我识别到这是图片修改任务，但这台主机还没有准备本地图片生成模型和运行组件。准备完成后，可以直接在对话里继续修改，不需要切换模式。'
-        : '我识别到这是图片生成任务，但这台主机还没有准备图片生成模型和运行组件。请让管理员先在模型管理中添加图片模型。',
-      attachedReference,
-    )
+    appendImageIntentNotice(prompt, '请在模型管理中添加图片生成模型并确认运行组件可用。')
     return
   }
   const conversation = activeConversationRecord.value
   if (!conversation || imageGenerating.value || isGenerating.value) return
 
-  const runtimePrompt = referenceImage
-    ? buildContextAwareImageEditPrompt(prompt, contextReference?.prompt)
-    : prompt
-  const editStrength =
-    inferredRoute.strength ?? imageEditStrength.value
-
+  const canvas = selectedImageCanvas.value
   const isFirstUserMessage = conversation.messages.every(
     (message) => message.role !== 'user',
   )
@@ -3113,7 +2849,6 @@ async function createImageInConversation(route?: ImageIntentRoute) {
     variant: 'filled',
     content: prompt,
     time: nowTime(),
-    images: attachedReference ? [{ ...attachedReference }] : undefined,
     generationType: 'image',
   })
   if (isFirstUserMessage && conversation.label === '新的离线对话') {
@@ -3130,11 +2865,8 @@ async function createImageInConversation(route?: ImageIntentRoute) {
     modelName: provider.label,
     generationType: 'image',
     generationProgress: 2,
-    generationStatus: referenceImage
-      ? '已识别为图片修改 · 正在准备本地模型'
-      : '已识别为图片生成 · 正在准备本地模型',
-    imagePrompt: runtimePrompt,
-    imageSourceId: referenceImage?.id,
+    generationStatus: '已识别为图片生成 · 正在准备本地模型',
+    imagePrompt: prompt,
   })
   conversation.messages = [...conversation.messages, assistantMessage]
   conversation.updatedAt = Date.now()
@@ -3153,56 +2885,33 @@ async function createImageInConversation(route?: ImageIntentRoute) {
   scrollMessagesToBottom(true)
 
   try {
-    const canvas = selectedImageCanvas.value
-    const localRegion = referenceImage && region
-      ? await prepareImageRegion(referenceImage.dataUrl, region)
-      : undefined
+    const result = await requestGeneratedImage(prompt, provider, canvas, controller.signal, (progress, status) => {
+      assistantMessage.generationProgress = progress
+      assistantMessage.generationStatus = status
+      imageProgress.value = progress
+      imageStatus.value = status
+      if (isMessageScrollerNearBottom()) scrollMessagesToBottom()
+    })
     controller.signal.throwIfAborted()
-    const requestCanvas = localRegion ? { ...canvas, ...localRegion.dimensions } : canvas
-    const result = await requestGeneratedImage(
-      runtimePrompt,
-      provider,
-      requestCanvas,
-      controller.signal,
-      (progress, status) => {
-        assistantMessage.generationProgress = progress
-        assistantMessage.generationStatus = status
-        imageProgress.value = progress
-        imageStatus.value = status
-        if (isMessageScrollerNearBottom()) scrollMessagesToBottom()
-      },
-      referenceImage
-        ? {
-          source: localRegion ? { ...referenceImage, dataUrl: localRegion.source } : referenceImage,
-          strength: editStrength,
-        }
-        : undefined,
-    )
-    const output = localRegion ? await localRegion.merge(result.dataUrl)
-      : { dataUrl: result.dataUrl, width: canvas.width, height: canvas.height }
-    controller.signal.throwIfAborted()
-    const generatedImage: MessageImage = {
+    assistantMessage.images = [{
       id: `generated-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name: `ShotAI-${Date.now()}.png`,
       mimeType: 'image/png',
-      ...output,
-      size: dataUrlSize(output.dataUrl),
-    }
-    assistantMessage.images = [generatedImage]
-    assistantMessage.content = referenceImage
-      ? contextReference && !attachedReference
-        ? '已根据上一张图片和你的新要求继续修改。你可以接着说“再亮一点”或“换成蓝色背景”。'
-        : '图片已根据参考图和你的描述在本地修改。你可以继续用一句话调整它。'
-      : '图片已根据你的描述在本地生成。你可以直接继续说“再优化一下”或提出具体修改。'
+      dataUrl: result.dataUrl,
+      width: canvas.width,
+      height: canvas.height,
+      size: dataUrlSize(result.dataUrl),
+    }]
+    assistantMessage.content = '图片已根据你的描述在本地生成。'
     assistantMessage.generationProgress = 100
-    assistantMessage.generationStatus = referenceImage ? '图片已修改' : '图片已生成'
-    generatedImageUrl.value = output.dataUrl
+    assistantMessage.generationStatus = '图片已生成'
+    generatedImageUrl.value = result.dataUrl
     generatedImageModel.value = provider.label
     await rememberGeneratedImage(
       prompt,
       provider.label,
       imageCanvas.value,
-      output.dataUrl,
+      result.dataUrl,
     )
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
@@ -3212,8 +2921,8 @@ async function createImageInConversation(route?: ImageIntentRoute) {
       return
     }
     const message = getImageGenerationError(error)
-    assistantMessage.content = `${referenceImage ? '图片修改' : '图片生成'}失败：${message}`
-    assistantMessage.generationStatus = referenceImage ? '修改失败' : '生成失败'
+    assistantMessage.content = `图片生成失败：${message}`
+    assistantMessage.generationStatus = '生成失败'
     ElMessage.error(message)
   } finally {
     if (imageProgressTimer) {
@@ -3241,30 +2950,6 @@ function downloadMessageImage(image: MessageImage) {
   ElMessage.success(t("图片已保存"))
 }
 
-function sourceImageFor(id?: string) {
-  if (!id) return undefined
-  for (const message of activeConversationRecord.value?.messages || []) {
-    const source = message.images?.find(image => image.id === id)
-    if (source) return source
-  }
-  return undefined
-}
-
-function useImageReference(image?: MessageImage, region?: ImageRegion) {
-  if (!image || isGenerating.value) return
-  if (!selectLocalImageEditProvider()) {
-    openImageSettings()
-    return
-  }
-  if (pendingAttachments.value.length) {
-    ElMessage.warning(t('图片创作不能使用文档，请先移除已添加的文档'))
-    return
-  }
-  pendingImages.value = [image]
-  pendingImageRegion.value = region && { imageId: image.id, region }
-  useImageComposer()
-}
-
 function handleComposerResourceAction(command: string | number | object) {
   if (command === 'attachment') {
     openAttachmentPicker()
@@ -3276,6 +2961,10 @@ function handleComposerResourceAction(command: string | number | object) {
   }
   if (command === 'image-generation') {
     useImageComposer()
+    return
+  }
+  if (command === 'image-history') {
+    openImageStudio()
     return
   }
   if (command === 'models') {
@@ -4287,16 +3976,8 @@ async function handleSubmit() {
     ElMessage.warning(t("请输入问题或添加附件后再发送"))
     return
   }
-  const imageRoute = inferImageConversationIntent(
-    input,
-    submittedImages.length > 0,
-  )
-  if (imageRoute.intent !== 'chat') {
-    if (submittedAttachments.length) {
-      ElMessage.warning(t("图片生成和修改暂时不能同时读取文档，请先移除文档附件"))
-      return
-    }
-    await createImageInConversation(imageRoute)
+  if (!submittedImages.length && !submittedAttachments.length && isImageGenerationRequest(input)) {
+    await createImageInConversation()
     return
   }
   if (!ensureChatReady()) return
@@ -4674,7 +4355,7 @@ async function startImageModelImport() {
     if (!imageRuntime.value.runtimeFound) {
       imageModelId.value = AUTO_IMAGE_PROVIDER_ID
       importName.value = imageRuntime.value.modelLabel
-      importDetectedCapabilities.value = ['image-generation', 'image-editing']
+      importDetectedCapabilities.value = ['image-generation']
       importRuntimePending.value = true
       importProgress.value = 100
       imageModelImportProgress.value = 100
@@ -4694,10 +4375,10 @@ async function startImageModelImport() {
 
     imageModelId.value = AUTO_IMAGE_PROVIDER_ID
     importName.value = imageRuntime.value.modelLabel
-    importDetectedCapabilities.value = ['image-generation', 'image-editing']
+    importDetectedCapabilities.value = ['image-generation']
     importProgress.value = 100
     imageModelImportProgress.value = 100
-    importStatus.value = '图片生成和修改已经可以使用'
+    importStatus.value = '图片生成已经可以使用'
     imageModelImportStatus.value = importStatus.value
     importStep.value = 3
   } catch (error) {
@@ -5061,9 +4742,6 @@ function applyDocumentTheme(enabled: boolean) {
 watch(darkMode, applyDocumentTheme, { immediate: true })
 
 watch(activeConversation, () => { attachmentFailures.value = [] })
-watch(pendingImages, images => {
-  if (!images.some(image => image.id === pendingImageRegion.value?.imageId)) pendingImageRegion.value = undefined
-})
 
 watch(() => pendingAttachments.value.map((attachment) => attachment.id), (current, previous) => {
   for (const id of previous) {
@@ -5419,10 +5097,6 @@ onBeforeUnmount(() => {
                     <ImageResultPreview v-if="item.images.length === 1"
                       :src="item.images[0].dataUrl"
                       :name="item.images[0].name"
-                      :original="sourceImageFor(item.imageSourceId)?.dataUrl"
-                      :disabled="isGenerating"
-                      @edit="region => useImageReference(item.images?.[0], region)"
-                      @restore="useImageReference(sourceImageFor(item.imageSourceId))"
                       @download="downloadMessageImage(item.images[0])"
                     />
                     <template v-else><el-image
@@ -5710,6 +5384,9 @@ onBeforeUnmount(() => {
               }}
             </p>
             <div class="empty-prompt-list">
+                      <el-dropdown-item command="image-history">
+                        <el-icon><Picture /></el-icon>{{ t("图片历史") }}
+                      </el-dropdown-item>
               <button
                 v-for="prompt in quickPrompts"
                 :key="prompt"
@@ -5733,12 +5410,9 @@ onBeforeUnmount(() => {
               ref="attachmentInputRef"
               class="visually-hidden-input"
               type="file"
-              :accept="
-                composerMode === 'image'
-                  ? 'image/jpeg,image/png,image/webp'
-                  : attachmentAccept
-              "
-              :multiple="composerMode !== 'image'"
+              :accept="attachmentAccept"
+              :disabled="composerMode === 'image'"
+              multiple
               tabindex="-1"
               @change="handleAttachmentInput"
             />
@@ -5749,18 +5423,10 @@ onBeforeUnmount(() => {
                 <button type="button" :aria-label="t('移除 {0}', [failure.file.name])" @click="attachmentFailures = attachmentFailures.filter(entry => entry.id !== failure.id)"><el-icon><CloseBold /></el-icon></button>
               </article>
             </div>
-            <div v-if="attachmentDragActive" class="image-drop-overlay">
+            <div v-if="attachmentDragActive && composerMode !== 'image'" class="image-drop-overlay">
               <el-icon><Paperclip /></el-icon>
-              <strong>
-                {{ composerMode === 'image' ? t("松开即可设为参考图") : t("松开鼠标即可添加") }}
-              </strong>
-              <span>
-                {{
-                  composerMode === 'image'
-                    ? t("支持 JPG、PNG 和 WebP，一次使用一张")
-                    : t("支持常见图片、文本、PDF、Word 和 Excel 文件")
-                }}
-              </span>
+              <strong>{{ t('松开鼠标即可添加') }}</strong>
+              <span>{{ t('支持常见图片、文本、PDF、Word 和 Excel 文件') }}</span>
             </div>
             <div
               v-if="
@@ -5847,13 +5513,7 @@ onBeforeUnmount(() => {
                 <span><el-icon><MagicStick /></el-icon></span>
                 <div>
                   <strong>{{ t("图片创作") }}</strong>
-                  <small>
-                    {{
-                      pendingImages.length
-                        ? t("参考图修改 · {0}", [selectedImageProvider?.label])
-                        : t("文字生成 · {0}", [selectedImageProvider?.label])
-                    }}
-                  </small>
+                  <small>{{ t('文字生成 · {0}', [selectedImageProvider?.label]) }}</small>
                 </div>
               </div>
               <div class="composer-canvas-options" :aria-label="t('图片形状')">
@@ -5878,69 +5538,11 @@ onBeforeUnmount(() => {
               >
                 <el-icon><CloseBold /></el-icon>
               </button>
-              <div
-                v-if="pendingImages[0]"
-                class="composer-reference-editor"
-                :aria-label="t('图片修改设置')"
-              >
-                <el-image
-                  class="composer-reference-image"
-                  :src="pendingImages[0].dataUrl"
-                  :alt="t('参考图：{0}', [pendingImages[0].name])"
-                  :preview-src-list="[pendingImages[0].dataUrl]"
-                  preview-teleported
-                  fit="cover"
-                />
-                <div class="composer-reference-copy">
-                  <strong>{{ t("参考图") }}</strong>
-                  <small>
-                    {{ pendingImages[0].width }}×{{ pendingImages[0].height }}
-                    {{ pendingImageRegion ? t('· 已选局部编辑区域') : t("· 修改后仍保留原图") }} </small>
-                </div>
-                <label class="composer-strength-control">
-                  <span> {{ t("改动幅度") }} <strong>{{ Math.round(imageEditStrength * 100) }}%</strong>
-                  </span>
-                  <input
-                    v-model.number="imageEditStrength"
-                    type="range"
-                    min="0.1"
-                    max="0.95"
-                    step="0.05"
-                    :disabled="isGenerating"
-                    :aria-label="t('图片改动幅度')"
-                  />
-                  <small><span>{{ t("更像原图") }}</span><span>{{ t("变化更多") }}</span></small>
-                </label>
-                <button
-                  class="composer-reference-remove"
-                  type="button"
-                  :disabled="isGenerating"
-                  :aria-label="t('移除参考图 {0}', [pendingImages[0].name])"
-                  @click="removePendingImage(pendingImages[0].id)"
-                >
-                  <el-icon><Delete /></el-icon>
-                </button>
-              </div>
-              <button
-                v-else
-                class="composer-reference-add"
-                type="button"
-                :disabled="isGenerating || attachmentProcessing"
-                @click="openAttachmentPicker"
-              >
-                <el-icon><Picture /></el-icon> {{ t("添加参考图进行修改") }} </button>
             </div>
             <div
-              v-else-if="senderText.trim() && composerImageIntent !== 'chat'"
+              v-else-if="composerImageIntent"
               class="composer-auto-route"
-              :class="{
-                'is-warning':
-                  (composerImageIntent === 'generate' && !selectedImageProvider) ||
-                  (composerImageIntent === 'edit' &&
-                    !imageProviderOptions.some(
-                      (provider) => provider.kind === 'local-runtime',
-                    )),
-              }"
+              :class="{ 'is-warning': !selectedImageProvider }"
               role="status"
               aria-live="polite"
             >
@@ -5949,13 +5551,7 @@ onBeforeUnmount(() => {
               </span>
               <div>
                 <strong>{{ composerIntentLabel }}</strong>
-                <small>
-                  {{
-                    composerImageIntent === 'edit'
-                      ? t("发送后会保留未要求改变的内容，并基于上下文继续修改")
-                      : t("发送后会直接调用本地图片模型，不会占用聊天模型")
-                  }}
-                </small>
+                <small>{{ t('发送后会直接调用本地图片模型，不会占用聊天模型') }}</small>
               </div>
             </div>
             <div class="composer-input">
@@ -5978,12 +5574,12 @@ onBeforeUnmount(() => {
                       <el-dropdown-item
                         command="attachment"
                         :disabled="
-                          pendingImages.length + pendingAttachments.length >=
+                          composerMode === 'image' || pendingImages.length + pendingAttachments.length >=
                             MAX_MESSAGE_ATTACHMENT_COUNT
                         "
                       >
                         <el-icon><Paperclip /></el-icon>
-                        {{ composerMode === 'image' ? t("添加参考图") : t("上传图片或文档") }}
+                        {{ t("上传图片或文档") }}
                       </el-dropdown-item>
                       <el-dropdown-item command="knowledge">
                         <el-icon><FolderOpened /></el-icon> {{ t("选择我的资料") }} </el-dropdown-item>
@@ -6004,9 +5600,7 @@ onBeforeUnmount(() => {
                 :aria-label="composerMode === 'image' ? t('描述想要的画面') : t('输入问题')"
                 :placeholder="
                   composerMode === 'image'
-                    ? pendingImages.length
-                      ? t('描述想怎样修改这张图，按 Enter 开始')
-                      : t('描述想要的画面，按 Enter 开始生成')
+                    ? t('描述想要的画面，按 Enter 开始生成')
                     : t('输入问题，或上传文件后描述分析、修改和输出要求')
                 "
                 @input="resizeComposer"
@@ -6020,12 +5614,8 @@ onBeforeUnmount(() => {
                       ? isStopping
                         ? t('正在停止生成')
                         : t('停止生成（Esc）')
-                      : composerMode === 'image'
+                      : composerMode === 'image' || composerImageIntent
                         ? t('生成图片（Enter）')
-                        : composerImageIntent === 'edit'
-                          ? t('继续修改图片（Enter）')
-                          : composerImageIntent === 'generate'
-                            ? t('生成图片（Enter）')
                         : t('发送消息（Enter）')
                   "
                   placement="top"
@@ -6474,7 +6064,6 @@ onBeforeUnmount(() => {
                   <div class="model-specs">
                     <span>{{ imageRuntime.modelFiles.length }} {{ t("个组合文件") }}</span>
                     <span class="model-capability">{{ t("生成图片") }}</span>
-                    <span class="model-capability">{{ t("修改图片") }}</span>
                   </div>
                 </div>
                 <div class="model-actions">
@@ -6626,7 +6215,7 @@ onBeforeUnmount(() => {
                     section.key === 'knowledge'
                       ? t("没有专用模型时仍可使用普通文字查找")
                       : section.key === 'image'
-                        ? t("添加完整图片模型后，可在对话中直接生成和修改图片")
+                        ? t("添加完整图片模型后，可在对话中直接生成图片")
                         : ollamaError || t("点击右上角“添加模型”开始使用")
                   }}
                 </span>
@@ -7790,7 +7379,7 @@ onBeforeUnmount(() => {
                 <strong>
                   {{
                     importMetadata.isImageImport
-                      ? t("生成与修改图片")
+                      ? t("生成图片")
                       : importMetadata.isVisionImport
                         ? t("可以使用")
                         : t("没有添加")
@@ -7877,7 +7466,7 @@ onBeforeUnmount(() => {
             <h3>{{ importRuntimePending ? t("模型文件已导入") : t("模型导入成功") }}</h3>
             <p v-if="importRuntimePending">{{ t(importStatus) }}</p>
             <p v-else>
-              {{ importName }} {{ t("已检查完成，现在可以") }}{{ importMetadata.isImageImport ? t("生成或修改图片") : t("开始对话") }}。
+              {{ importName }} {{ t("已检查完成，现在可以") }}{{ importMetadata.isImageImport ? t("生成图片") : t("开始对话") }}。
             </p>
             <div class="complete-model">
               <span>AI</span>

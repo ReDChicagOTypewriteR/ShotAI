@@ -17,7 +17,7 @@ const agents = await read('AGENTS.md')
 assert.match(packageJson.version, /^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/)
 assert.equal(packageJson.scripts['release:windows'], 'npm run electron:pack:win:full')
 assert.equal(packageJson.scripts['release:ubuntu'], 'npm run electron:pack:ubuntu:full')
-for (const command of ['check:release', 'release:windows', 'release:ubuntu', 'release:image:windows', 'release:image:ubuntu']) {
+for (const command of ['check:release', 'release:windows', 'release:ubuntu', 'release:image:windows']) {
   assert.ok(packageJson.scripts['release:all'].includes(command), `统一发布缺少 ${command}`)
 }
 assert.ok(packageJson.scripts['check:release'].includes('check:platforms'))
@@ -34,7 +34,8 @@ assert.ok(ubuntuOllama?.filter.includes('lib/ollama/cuda_v12/**/*'))
 assert.ok(ubuntuOllama.filter.includes('!lib/ollama/cuda_v13/**'))
 assert.ok(ubuntuOllama.filter.includes('!lib/ollama/vulkan/**'))
 assert.ok(!windows.extraResources.some((item) => item.to === 'runtime/image'))
-assert.ok(!ubuntu.extraResources.some((item) => item.to === 'runtime/image'))
+assert.equal(ubuntu.extraResources.find((item) => item.to === 'runtime/image')?.from,
+  'vendor/stable-diffusion.cpp/linux')
 assert.ok(!Object.keys(packageJson.scripts).some((name) => /windows-(?:lite|launcher|chat-ready|image-runtime)|pack:win:chat|package:lan/.test(name)))
 
 assert.ok(main.includes("process.platform === 'win32'"))
@@ -61,6 +62,6 @@ console.log(JSON.stringify({
   ubuntuOutput: 'release/ubuntu',
   platformRuntimesSeparated: true,
   cuda13AndVulkanExcludedFromUbuntu: true,
-  imageRuntimeOptional: true,
+  imageRuntime: { ubuntu: "bundled", windows: "optional extension" },
   releaseAllAvailable: true,
 }, null, 2))

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { access, open, readFile, readdir, stat } from 'node:fs/promises'
-import { constants } from 'node:fs'
+import { constants, createReadStream } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -61,7 +62,18 @@ assert.ok(
       resource.filter.includes('lib/ollama/cuda_v12/**/*'),
   ),
 )
-assert.ok(!fullConfig.extraResources.some((resource) => resource.to === 'runtime/image'))
+const image = fullConfig.extraResources.find((resource) => resource.to === 'runtime/image')
+assert.equal(image?.from, 'vendor/stable-diffusion.cpp/linux')
+assert.deepEqual(image.filter, ['sd-server', 'libnccl.so.2', 'LICENSE.stable-diffusion.cpp.txt', 'SHOTAI_RUNTIME_INFO.txt'])
+const checksums = require('../desktop/electron/image-runtime-checksums.json').linux
+for (const file of image.filter) {
+  const path = join(projectDirectory, image.from, file)
+  await access(path, file === 'sd-server' ? constants.R_OK | constants.X_OK : constants.R_OK)
+  if (!checksums[file]) continue
+  const digest = createHash('sha256')
+  for await (const chunk of createReadStream(path)) digest.update(chunk)
+  assert.equal(digest.digest('hex'), checksums[file], `Ubuntu 图片运行组件校验失败：${file}`)
+}
 assert.ok(mainSource.includes("[name, join('bin', name)]"))
 assert.ok(mainSource.includes('findPrivateOllamaUrl'))
 assert.ok(mainSource.includes('SHOTAI_OLLAMA_MODEL_DIRECTORY'))
@@ -103,7 +115,7 @@ console.log(
       offlineCloudRequestsDisabled: true,
       importExitProtection: true,
       interruptedCopyCleanup: true,
-      imageRuntime: 'optional extension',
+      imageRuntime: 'bundled',
       cuda13Included: false,
       vulkanIncluded: false,
     },

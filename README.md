@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 1.4.1" src="https://img.shields.io/badge/version-v1.4.1-2496ed?style=flat" />
+  <img alt="Version 1.5.1" src="https://img.shields.io/badge/version-v1.5.1-2496ed?style=flat" />
   <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-0078d4?style=flat&amp;logo=windows11&amp;logoColor=white" />
   <img alt="Ubuntu x64" src="https://img.shields.io/badge/Ubuntu-22.04%20x64-e95420?style=flat&amp;logo=ubuntu&amp;logoColor=white" />
   <img alt="Ollama" src="https://img.shields.io/badge/Ollama-supported-111111?style=flat&amp;logo=ollama&amp;logoColor=white" />
@@ -47,14 +47,14 @@ ShotAI 负责界面、模型管理、任务路由、文件处理和局域网共�
 | 中英文界面 | 设置中切换中文或 English；首次跟随系统语言，非中文环境回退英文 |
 | 文件与资料库 | 聊天中分析文件、生成或修改 Excel / Word / PDF，并支持资料检索 |
 | 图片理解 | 使用视觉模型分析图片、截图和文档页面 |
-| 图片生成与修改 | 在对话中直接描述生成要求，并可继续修改上一张图片 |
+| 图片生成 | 在对话中描述画面，使用本地图片模型生成图片 |
 | 模型管理 | 导入、体检、实际加载检测、诊断与完整清理 |
 | 局域网共享 | 主机提供统一的 `9090` 入口，其他设备通过浏览器使用 |
 | 主机监控 | 查看在线数量、任务队列、CPU、内存、磁盘和 GPU 状态 |
 
 ## 快速开始
 
-安装对应平台的软件包，在主机导入模型，然后通过 `http://主机IPv4地址:9090` 在可信局域网中使用。安装包不包含模型权重或 NVIDIA 驱动；图片生成需要同平台可选运行扩展。
+安装对应平台的软件包，在主机导入模型，然后通过 `http://主机IPv4地址:9090` 在可信局域网中使用。安装包不包含模型权重或 NVIDIA 驱动；Ubuntu DEB 内置图片运行组件，Windows 提供可选扩展。
 
 详细步骤见[安装与部署指南](docs/INSTALLATION.md)。
 
@@ -73,15 +73,13 @@ ShotAI 通过运行组件支持多个开放模型厂商，不绑定单一模型�
 
 ## 下载与版本
 
-**当前版本 1.4.1**：加快文档分析，增加过程草稿、重复操作保护和可视化显卡分配设置。历史更新按 [1.3.0、1.4.0、1.4.1](docs/UPDATES.md) 整理。
-
-核心安装包包含 Ollama 0.40.16 与 CUDA 12，不包含模型权重、NVIDIA 驱动或可选图片运行组件。
+**当前版本 1.5.1** · Ubuntu 离线生图与公式排版。各版本提供 Ubuntu DEB 和 Windows EXE，详情见[更新日志](docs/UPDATES.md)。
 
 | 平台 / 方式 | 下载或说明 |
 | --- | --- |
-| Windows 10/11 x86_64 | [EXE 安装包](https://github.com/ReDChicagOTypewriteR/ShotAI/releases/download/v1.4.1/ShotAI-1.4.1-Windows-x64-Ollama-CUDA12-Setup.exe) |
-| Ubuntu 22.04 x86_64 | [DEB](https://github.com/ReDChicagOTypewriteR/ShotAI/releases/download/v1.4.1/ShotAI-1.4.1-Ubuntu-22.04-x86_64-Ollama-CUDA12.deb) / [AppImage](https://github.com/ReDChicagOTypewriteR/ShotAI/releases/download/v1.4.1/ShotAI-1.4.1-Ubuntu-22.04-x86_64-Ollama-CUDA12.AppImage) |
-| 文件校验 | [SHA256SUMS-1.4.1.txt](https://github.com/ReDChicagOTypewriteR/ShotAI/releases/download/v1.4.1/SHA256SUMS-1.4.1.txt) |
+| Windows 10/11 x86_64 | [EXE 安装包](https://github.com/ReDChicagOTypewriteR/ShotAI/releases/download/v1.5.1/ShotAI-1.5.1-Windows-x64-Ollama-CUDA12-Setup.exe) |
+| Ubuntu 22.04 x86_64 | [DEB 安装包](https://github.com/ReDChicagOTypewriteR/ShotAI/releases/download/v1.5.1/ShotAI-1.5.1-Ubuntu-22.04-x86_64-Ollama-CUDA12.deb) |
+| 文件校验 | [SHA256SUMS-1.5.1.txt](https://github.com/ReDChicagOTypewriteR/ShotAI/releases/download/v1.5.1/SHA256SUMS-1.5.1.txt) |
 | 图片运行扩展 | [安装说明](docs/INSTALLATION.md) |
 
 ## 项目结构

@@ -121,12 +121,12 @@ async function inspectRuntime(source, platform, checksums) {
   }))
 }
 
-async function stageImagePack({ source, dataRoot, platform, runtimeDirectory, progress, checksums = trustedRuntimes }) {
+async function stageImagePack({ source, dataRoot, platform, runtimeDirectory, runtimeBundled = false, progress, checksums = trustedRuntimes }) {
   const selection = selectWeights(await scanWeights(source))
   const models = await Promise.all(Object.entries(selection.files).map(async ([role, path]) => ({
     role, path, name: basename(path), bytes: await checkWeightHeader(path),
   })))
-  const runtime = await inspectRuntime(source, platform, checksums)
+  const runtime = runtimeBundled ? [] : await inspectRuntime(source, platform, checksums)
   if (!runtime.length && !await fileIfPresent(join(runtimeDirectory, executableName(platform)))) {
     throw new Error('Image runtime is missing. Choose a complete offline folder for this platform.')
   }
@@ -167,7 +167,7 @@ async function stageImagePack({ source, dataRoot, platform, runtimeDirectory, pr
       }
       if (platform === 'linux') await chmod(join(installedRuntime, 'sd-server'), 0o755)
     }
-    return { id, label: selection.label, files, runtime: relative(dataRoot, installedRuntime) }
+    return { id, label: selection.label, files, runtime: runtimeBundled ? null : relative(dataRoot, installedRuntime) }
   } catch (error) {
     await rm(folder, { recursive: true, force: true })
     throw error
@@ -184,7 +184,7 @@ function getImagePackPaths(dataRoot, pack) {
     files[key] = path
   }
   // Existing runtimes can also live outside the data directory after a legacy install.
-  return { files, runtime: resolve(dataRoot, pack.runtime) }
+  return { files, runtime: pack.runtime ? resolve(dataRoot, pack.runtime) : null }
 }
 
 async function activateImagePack(dataRoot, pack) {

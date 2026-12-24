@@ -90,7 +90,8 @@ export async function getImageRuntimeStatus(): Promise<ImageRuntimeStatus> {
       credentials: 'same-origin',
       headers: { Accept: 'application/json' },
     })
-    if (response.ok) {
+    const models = response.ok ? await response.json() : null
+    if (Array.isArray(models?.data) && models.data.some((model: { id?: string }) => typeof model?.id === 'string' && model.id)) {
       return {
         ...defaultStatus,
         available: true,
@@ -259,7 +260,7 @@ export async function generateImageWithLocalRuntime(
     // The error below explains malformed or empty responses without technical terms.
   }
 
-  if (!response.ok) {
+  if (!response.ok || body?.error) {
     throw new Error(
       getResponseError(body, '图片没有生成成功，请检查图片模型后重新尝试'),
     )
@@ -275,66 +276,4 @@ export async function generateImageWithLocalRuntime(
   throw new Error('图片服务没有返回图片，请重新启动图片服务后再试')
 }
 
-export async function editImageWithLocalRuntime(
-  prompt: string,
-  sourceImage: string,
-  options: {
-    signal?: AbortSignal
-    width: number
-    height: number
-    strength: number
-    steps?: number
-    cfgScale?: number
-  },
-) {
-  let response: Response
-  try {
-    response = await fetch('/image/sdapi/v1/img2img', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        ...clientHeaders(),
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        prompt,
-        init_images: [sourceImage],
-        denoising_strength: Math.min(1, Math.max(0.05, options.strength)),
-        width: options.width,
-        height: options.height,
-        steps: options.steps ?? 8,
-        cfg_scale: options.cfgScale ?? 1,
-        seed: -1,
-        batch_size: 1,
-      }),
-      signal: options.signal,
-    })
-  } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') throw error
-    throw new Error('无法连接图片修改服务，请重新启动 ShotAI')
-  }
-
-  let body: ImageGenerationResponse | undefined
-  try {
-    body = (await response.json()) as ImageGenerationResponse
-  } catch {
-    // The actionable error below also covers malformed and empty responses.
-  }
-
-  if (!response.ok) {
-    if (response.status === 404) {
-      throw new Error('当前图片运行组件版本过旧，请更新后再使用图片修改')
-    }
-    throw new Error(
-      getResponseError(body, '图片没有修改成功，请检查图片模型后重新尝试'),
-    )
-  }
-
-  const image = body?.images?.[0]
-  if (!image) {
-    throw new Error('图片服务没有返回修改后的图片，请重新尝试')
-  }
-  return { dataUrl: toGeneratedImageDataUrl(image) }
-}
 import { clientHeaders } from './clientIdentity'

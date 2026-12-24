@@ -2,12 +2,12 @@
 
 ## 下载
 
-正式发布后可从 [GitHub Releases](https://github.com/ReDChicagOTypewriteR/ShotAI/releases) 下载对应平台的安装包；下表是当前源码构建使用的文件名，不代表这些文件已上传。安装包不包含模型权重。
+从 [GitHub Releases](https://github.com/ReDChicagOTypewriteR/ShotAI/releases/tag/v1.5.1) 下载对应平台的安装包。模型权重需单独准备。
 
-| 平台 | 1.4.1 安装包 |
+| 平台 | 1.5.1 安装包 |
 | --- | --- |
-| Windows 10/11 x86_64 | `ShotAI-1.4.1-Windows-x64-Ollama-CUDA12-Setup.exe` |
-| Ubuntu 22.04 LTS x86_64 | `ShotAI-1.4.1-Ubuntu-22.04-x86_64-Ollama-CUDA12.deb` / `.AppImage` |
+| Windows 10/11 x86_64 | `ShotAI-1.5.1-Windows-x64-Ollama-CUDA12-Setup.exe` |
+| Ubuntu 22.04 LTS x86_64 | `ShotAI-1.5.1-Ubuntu-22.04-x86_64-Ollama-CUDA12.deb` |
 
 ## Windows 安装
 
@@ -24,13 +24,13 @@ Windows 安装包包含 Ollama CUDA 12，不包含模型权重或图片运行组
 将 DEB 复制到 Ubuntu 主机，在文件所在目录打开终端：
 
 ```bash
-sudo dpkg -i ShotAI-1.4.1-Ubuntu-22.04-x86_64-Ollama-CUDA12.deb
+sudo dpkg -i ShotAI-1.5.1-Ubuntu-22.04-x86_64-Ollama-CUDA12.deb
 shotai
 ```
 
 也可以右键 DEB 并选择系统的软件安装工具。若双击进入压缩包或没有反应，使用上面的 `dpkg` 方式。
 
-Ubuntu 安装包包含独立 Ollama 及 CUDA 12 运行库，排除 CUDA 13 和 Vulkan，不包含图片运行组件、模型权重或 NVIDIA 驱动。需要 GPU 推理时，应先安装与显卡匹配的 NVIDIA 驱动，并确认：
+Ubuntu 安装包包含独立 Ollama、CUDA 12 运行库和图片运行组件。模型权重和 NVIDIA 驱动单独准备。需要 GPU 推理时，应先安装与显卡匹配的 NVIDIA 驱动，并确认：
 
 ```bash
 nvidia-smi
@@ -38,11 +38,13 @@ nvidia-smi
 
 主机“模型管理”提供“检测加载”和“运行体检”，体检记录为运行日志目录中的 `model-health.jsonl`。桌面客户端优先将日志写入桌面 `ShotAI-logs`，不可写时回退到数据目录 `logs`。体检区分模型已安装、实际驻留、CPU / GPU 混合和短推理失败；运行库配置不是 CUDA 实际加载证明。
 
-最多接纳五个客户端；每个客户端最多一条运行、一条等待，轮流调度。并发根据模型大小、上下文和可用显存 / 内存保守估算，未知模型按单任务处理。图片生成 / 修改独占推理时段，并在开始前释放 Ollama 驻留模型。图片服务自身可能保留权重显存，后续聊天仍可能发生 CPU 回退；请以体检和实机监控为准。
+最多接纳五个客户端；每个客户端最多一条运行、一条等待，轮流调度。并发根据模型大小、上下文和可用显存 / 内存保守估算，未知模型按单任务处理。图片生成独占推理时段，并在开始前释放 Ollama 驻留模型。图片服务自身可能保留权重显存，后续聊天仍可能发生 CPU 回退；请以体检和实机监控为准。
 
 升级保留已有 `lan.config.json`。旧配置的 `concurrency.maxParallelInferences: 2` 仍是上限；新安装默认上限为 5，而不是始终并行 5 条。调整该值后需完全退出并重启 ShotAI。额度估算控制的是 ShotAI 请求放行；Ollama 的内部并行槽与缓存分配仍受启动配置限制，不能等同于精确的显存预测或 V100 性能保证。
 
-在 Windows 或 Ubuntu x86_64 主机的桌面窗口打开「设置 → 图片能力 → 导入图片能力」，选择已解压的离线目录。完整目录使用同平台 ShotAI 图片扩展的结构，保留根部 `manifest.json` 和 `runtime/image/`，将同一变体的模型权重放在 `models/` 下。FLUX.2 Klein 流水线需要生成权重、配套的 Qwen 编码器和 VAE。已有兼容引擎时，直接选择模型文件夹即可复用。
+Ubuntu 主机安装 DEB 后，在桌面端打开「设置 → 图片能力 → 导入图片模型」，选择模型文件夹。图片运行组件随应用提供。FLUX.2 Klein 模型文件夹应包含生成权重、配套的 Qwen 编码器和 VAE。
+
+Windows 可通过「导入图片能力」选择完整离线目录，保留同平台扩展根部的 `manifest.json` 和 `runtime/image/`，并将同一变体的模型文件放在 `models/`。已有兼容运行组件时可直接选择模型文件夹。
 
 导入在主机上读取本地目录，不需要联网。ShotAI 检查组件与硬盘空间，校验受支持的扩展二进制，并试生成一张图片。通过后才切换到新模型。失败详情写入运行日志目录的 `desktop.log` 和 `image-runtime.log`。GPU 状态依据图片进程占用的显存报告，未观测到 GPU 使用会显示「尚未确认 GPU 加速」。原先手动安装的图片组件仍可使用。
 
@@ -123,8 +125,7 @@ nvidia-smi
 npm run release:windows
 npm run release:ubuntu
 npm run release:image:windows
-npm run release:image:ubuntu
 ```
 
-发布前可运行 `npm run check:release`。需要顺序生成两套安装包和可选图片扩展时使用 `npm run release:all`。Windows 产物只写入
+发布前可运行 `npm run check:release`。需要顺序生成两套安装包和 Windows 可选图片扩展时使用 `npm run release:all`。Windows 产物只写入
 `release/windows`，Ubuntu 产物只写入 `release/ubuntu`。

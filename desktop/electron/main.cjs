@@ -54,6 +54,7 @@ let ollamaProcess = null
 const ollamaProcesses = new Set()
 const requestedProcessStops = new WeakMap()
 let imageProcess = null
+let privateImageUrl = ''
 let activeImagePack = null
 let imageSetupActive = false
 let quitting = false
@@ -478,6 +479,17 @@ function imageFiles() {
 }
 
 function configuredImagePath(value) {
+function imageServiceUrl() {
+  return privateImageUrl || config.imageRuntime?.url || 'http://127.0.0.1:1234'
+}
+
+async function findPrivateImageUrl() {
+  for (let port = 1235; port <= 1254; port += 1) {
+    if (await portAvailable(port)) return `http://127.0.0.1:${port}`
+  }
+  throw new Error('ShotAI 无法分配独立图片服务端口（1235–1254）')
+}
+
   if (!value) return ''
   return resolve(dataRoot, value)
 }
@@ -523,7 +535,7 @@ function selectImageArguments(pack = activeImagePack) {
     }
   }
 
-  const port = Number(new URL(settings.url || 'http://127.0.0.1:1234').port || 1234)
+  const port = Number(new URL(imageServiceUrl()).port || 1234)
   const args = ['--listen-ip', '127.0.0.1', '--listen-port', String(port)]
   if (full && existsSync(full)) {
     imageRuntimeState.modelKind = 'single'
@@ -546,11 +558,22 @@ function selectImageArguments(pack = activeImagePack) {
     '--offload-to-cpu',
     '--diffusion-fa',
   )
-  return { args, port }
+  return { args, port, modelFile: basename(imageRuntimeState.modelKind === 'single' ? full : diffusion) }
+}
+
+function bundledUbuntuImageRuntime() {
+  if (process.platform !== 'linux' || !app.isPackaged) return ''
+  const root = join(process.resourcesPath, 'runtime', 'image')
+  return existsSync(join(root, 'sd-server')) ? root : ''
 }
 
 function imageRuntimeDirectory(pack = activeImagePack) {
-  if (pack) return getImagePackPaths(dataRoot, pack).runtime
+  const bundled = bundledUbuntuImageRuntime()
+  if (bundled) return bundled
+  const saved = getImagePackPaths(dataRoot, pack)?.runtime
+  if (saved && existsSync(join(saved, process.platform === 'win32' ? 'sd-server.exe' : 'sd-server'))) {
+    return saved
+  }
   for (const root of [
     join(dataRoot, 'runtime', 'image'),
     join(process.resourcesPath, 'runtime', 'image'),
@@ -574,13 +597,20 @@ async function startImageRuntime(pack = activeImagePack, { requireManaged = fals
     imageRuntimeState.state = 'unavailable'
     if (settings && !existsSync(executable)) {
       imageRuntimeState.error = process.platform === 'linux'
-        ? `图片模型文件已保存，但 Ubuntu 图片运行组件尚未安装。请将兼容当前系统的 sd-server 放入 ${executable}，添加执行权限后重启 ShotAI。`
+        ? '图片模型文件已保存，但未找到内置图片运行组件。请确认使用完整的 Ubuntu 安装包。'
         : `图片模型文件已保存，但 Windows 图片运行扩展尚未安装。请将对应系统的图片运行文件放入 ${runtimeDirectory}，重启 ShotAI。`
     }
     log('图片运行组件或图片模型未准备，跳过图片服务。')
     return
   }
-  if (await endpointOnline(`http://127.0.0.1:${settings.port}/v1/models`)) {
+  if (privateImageUrl && !await portAvailable(settings.port)) {
+    imageRuntimeState.state = 'error'
+    imageRuntimeState.error = `ShotAI 图片服务端口 ${settings.port} 已被占用，请重启 ShotAI。`
+    log(imageRuntimeState.error)
+    if (requireManaged) throw new Error(imageRuntimeState.error)
+    return
+  }
+  if (!privateImageUrl && await endpointOnline(`http://127.0.0.1:${settings.port}/v1/models`)) {
     if (requireManaged) throw new Error('The image service port is already in use.')
     imageRuntimeState.state = 'online'
     imageRuntimeState.error = ''
@@ -667,7 +697,7 @@ async function recoverCancelledImage() {
   await stopImageProcess('image-task-cancelled')
   const child = await startImageRuntime()
   if (!child) return
-  await waitForEndpoint(new URL('/v1/models', config.imageRuntime?.url || 'http://127.0.0.1:1234').toString(), child, 120_000)
+  await waitForEndpoint(new URL('/v1/models', imageServiceUrl()).toString(), child, 120_000)
   imageRuntimeState.state = 'online'
 }
 
@@ -701,7 +731,7 @@ function observeImageGpu(pid) {
 }
 
 async function testImageOutput() {
-  const base = new URL(config.imageRuntime?.url || 'http://127.0.0.1:1234')
+  const base = new URL(imageServiceUrl())
   if (base.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(base.hostname)) {
     throw new Error('Image setup requires the local ShotAI image service.')
   }
@@ -753,14 +783,17 @@ async function importImageFolder(event) {
   const report = progress => { if (!event.sender.isDestroyed()) event.sender.send('shotai:image-progress', progress) }
   try {
     const result = await dialog.showOpenDialog(mainWindow, {
-      title: nativeText('选择图片能力包或模型文件夹', 'Select an image package or model folder'),
+      title: bundledRuntime
+        ? nativeText('选择图片模型文件夹', 'Select an image model folder')
+        : nativeText('选择图片能力包或模型文件夹', 'Select an image package or model folder'),
       properties: ['openDirectory'],
+    const bundledRuntime = bundledUbuntuImageRuntime()
     })
     if (result.canceled || !result.filePaths[0]) return { cancelled: true }
     report({ stage: 'checking' })
     candidate = await stageImagePack({
       source: result.filePaths[0], dataRoot, platform: process.platform,
-      runtimeDirectory: imageRuntimeDirectory(), progress: report,
+      runtimeDirectory: imageRuntimeDirectory(), runtimeBundled: Boolean(bundledRuntime), progress: report,
     })
     lockImageInference()
     runtimeChanged = true
@@ -769,7 +802,7 @@ async function importImageFolder(event) {
     await stopImageProcess('image-import')
     const child = await startImageRuntime(candidate, { requireManaged: true })
     if (!child) throw new Error(imageRuntimeState.error || 'The image engine could not start.')
-    const url = new URL('/v1/models', config.imageRuntime?.url || 'http://127.0.0.1:1234').toString()
+    const url = new URL('/v1/models', imageServiceUrl()).toString()
     await waitForEndpoint(url, child, 120_000)
     await testImageOutput()
     await activateImagePack(dataRoot, candidate)
@@ -855,6 +888,7 @@ function serverEnvironment(configPath) {
     SHOTAI_LOG_DIRECTORY: runtimeLogDirectory,
     SHOTAI_MODEL_IMPORT_LOG_PATH: runtimeLogFile('ShotAI-model-import.log'),
     SHOTAI_VERSION: app.getVersion(),
+    ...(privateImageUrl ? { SHOTAI_IMAGE_RUNTIME_URL: privateImageUrl } : {}),
     SHOTAI_BUILD_ID: readBuildInfo().buildId || 'development',
     SHOTAI_MAX_ACTIVE_USERS: String(config.concurrency?.maxActiveUsers || 5),
     SHOTAI_MAX_PARALLEL_INFERENCES: String(
@@ -1116,6 +1150,10 @@ app.whenReady().then(async () => {
     await startImageRuntime()
     await startLanServer(configPath)
     registerImageActions()
+    if (bundledUbuntuImageRuntime()) {
+      privateImageUrl = await findPrivateImageUrl()
+      log(`Ubuntu 内置图片组件使用独立服务 ${privateImageUrl}。`)
+    }
     createMainWindow()
     createTray()
     log(`工作台已启动：http://127.0.0.1:${config.port}`)

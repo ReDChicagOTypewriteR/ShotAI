@@ -78,7 +78,7 @@ console.log(
       lanPort: 9090,
       powershellWebServer: false,
       ollamaRuntimeOptional: true,
-      imageRuntimeOptional: true,
+      imageRuntime: { ubuntu: 'bundled', windows: 'optional extension' },
       threeFileImagePipeline: true,
       modelsIncluded: false,
       firewallRuleInstalledOnce: true,
