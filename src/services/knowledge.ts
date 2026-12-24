@@ -90,7 +90,7 @@ export function validateKnowledgeFile(file: File) {
   }
 }
 
-async function extractPdfText(file: File) {
+export async function extractPdfText(file: File, range?: { first: number; last: number }) {
   // PDF.js is considerably newer than the rest of the chat application.
   // Load it only when a PDF is selected so older intranet browsers can still
   // open ShotAI and use text/image chat without parsing the PDF bundle.
@@ -105,18 +105,45 @@ async function extractPdfText(file: File) {
   })
   try {
     const document = await task.promise
+    const first = range?.first ?? 1, last = range?.last ?? document.numPages
+    if (first < 1 || last < first || last > document.numPages) throw new RangeError(`原 PDF 共 ${document.numPages} 页，请指定有效页码。`)
     const pages: string[] = []
-    for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
+    let embeddedText: string[] | undefined
+    for (let pageNumber = first; pageNumber <= last; pageNumber += 1) {
       const page = await document.getPage(pageNumber)
-      const textContent = await page.getTextContent()
-      const text = textContent.items
-        .map((item) => ('str' in item ? item.str : ''))
-        .join(' ')
-        .trim()
+      // The legacy bundle can run on browsers whose streams have a reader
+      // but do not implement Symbol.asyncIterator.
+      const reader = page.streamTextContent().getReader()
+      const items: string[] = []
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          for (const item of value.items) if ('str' in item) items.push(item.str)
+        }
+      } finally {
+        reader.releaseLock()
+      }
+      let text = items.join(' ').trim()
+      if (!text) {
+        if (!embeddedText) {
+          embeddedText = []
+          const attachmentName = 'ShotAI-page-text.json'
+          if ((await document.getAttachments())?.has(attachmentName)) {
+            try {
+              const content = await document.getAttachmentContent(attachmentName)
+              const parsed: unknown = content && content.length <= 2_000_000 ? JSON.parse(new TextDecoder().decode(content)) : null
+              if (Array.isArray(parsed) && parsed.length === document.numPages && parsed.every(value => typeof value === 'string')) embeddedText = parsed
+            } catch { /* An unrelated or invalid attachment is not page text. */ }
+          }
+        }
+        text = embeddedText[pageNumber - 1]?.trim() ?? ''
+      }
       if (text) pages.push(`第 ${pageNumber} 页\n${text}`)
     }
     return pages.join('\n\n')
   } catch (error) {
+    if (error instanceof RangeError) throw error
     console.warn('[ShotAI][PDF_READ_FAILED]', error)
     if (error instanceof Error && error.name === 'PasswordException') {
       throw new Error('文件可能已加密。请在 Office 或 WPS 中取消密码保护后重新上传。')

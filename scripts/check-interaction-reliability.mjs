@@ -150,7 +150,7 @@ try {
 
   mode = 'stop-route'
   const stopped = await newPage()
-  await submit(stopped, '你好')
+  await submit(stopped, '请解释离线模型如何运行')
   await stopped.locator('.task-status').waitFor()
   await stopped.screenshot({ path: '/private/tmp/shotai-task-status.png' })
   await stopped.getByRole('button', { name: '停止本次任务', exact: true }).click()

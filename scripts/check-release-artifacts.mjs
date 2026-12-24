@@ -19,6 +19,6 @@ for (const platform of ['windows', 'ubuntu']) {
   const entries = await readdir(directory)
   assert.ok(entries.every((name) => !/\.(gguf|safetensors|ckpt)$/i.test(name)), `${platform} 发布目录包含模型权重`)
   const imageExtension = join(directory, `ShotAI-Image-Extension-${version}-${platform}-x86_64`)
-  await access(join(imageExtension, 'manifest.json'))
+  if (platform === 'windows') await access(join(imageExtension, 'manifest.json'))
 }
-console.log(JSON.stringify({ releaseArtifacts: true, version, platforms: ['ubuntu', 'windows'], imageExtensions: true }))
+console.log(JSON.stringify({ releaseArtifacts: true, version, platforms: ['ubuntu', 'windows'], windowsImageExtension: true }))

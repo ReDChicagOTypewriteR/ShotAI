@@ -9,7 +9,24 @@ const browser = await chromium.launch({
 })
 
 let capturedRequest
-let capturedEditRequest
+let qualityRequest
+let activeModelFile
+const fixtureImage = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mNk+M/wn4GBgYGJAQoAHgQCAZ7HXmQAAAAASUVORK5CYII='
+let editRequests = 0
+let failNextImage = false
+let routeRequests = 0
+const sceneRequest = '给我一张雨夜街景'
+const sceneDescription = '雨夜里的老街，青石路反光，街边店铺亮着暖色灯。'
+const daytimeRequest = '同样的场景，再出一张白天版'
+const daytimeDescription = '同一条青石老街，白天的自然光，沿街店铺与雨后的倒影。'
+const posterRequest = '活动宣传图就拜托你了'
+const posterQuestion = '海报上要放什么活动名称？'
+const posterDescription = '秋季读书会活动海报，暖色书页和秋叶，标题为秋季读书会。'
+
+const reply = (route, content) => route.fulfill({
+  contentType: 'application/x-ndjson',
+  body: JSON.stringify({ message: { content }, done: true }) + '\n',
+})
 
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
@@ -43,7 +60,8 @@ try {
         verified: setupVerified,
         compute: setupVerified ? 'cuda' : undefined,
         modelLabel: 'FLUX.2 Klein 4B',
-        modelFiles: ['flux2-klein-4b.q4_k.gguf'],
+        modelFiles: ['flux2-klein-4b.q4_k.gguf', ...(activeModelFile ? [activeModelFile] : [])],
+        activeModelFile,
         modelDirectory: 'models/image',
         runtimeDirectory: 'runtime/image',
       }),
@@ -62,28 +80,27 @@ try {
   })
   await page.route('**/image/v1/images/generations', async (route) => {
     capturedRequest = route.request().postDataJSON()
+    if (failNextImage) {
+      failNextImage = false
+      return route.fulfill({ status: 500, json: { error: '测试图片任务失败' } })
+    }
     await new Promise((resolve) => setTimeout(resolve, 650))
-    const image =
-      'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mNk+M/wn4GBgYGJAQoAHgQCAZ7HXmQAAAAASUVORK5CYII='
     return route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
         created: Date.now(),
-        data: [{ b64_json: image }],
+        data: [{ b64_json: fixtureImage }],
       }),
     })
   })
+  await page.route('**/image/sdapi/v1/txt2img', route => {
+    qualityRequest = route.request().postDataJSON()
+    return route.fulfill({ json: { images: [fixtureImage] } })
+  })
   await page.route('**/image/sdapi/v1/img2img', async (route) => {
-    capturedEditRequest = route.request().postDataJSON()
-    await new Promise((resolve) => setTimeout(resolve, 650))
-    const image =
-      'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mNk+M/wn4GBgYGJAQoAHgQCAZ7HXmQAAAAASUVORK5CYII='
-    return route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ images: [image], parameters: {}, info: '' }),
-    })
+    editRequests += 1
+    await route.abort()
   })
   await page.route('**/ollama/api/**', async (route) => {
     const request = route.request()
@@ -138,6 +155,27 @@ try {
         }),
       })
     }
+    if (pathname.endsWith('/chat')) {
+      const messages = request.postDataJSON().messages
+      const input = messages.at(-1).content
+      const system = messages[0]?.content
+      if (!system?.includes('任务调度器')) {
+        return reply(route, input === '你好' ? '你好，有什么可以帮你？' : '夜景拍摄可以使用慢门和三脚架。')
+      }
+      routeRequests += 1
+      if (input === sceneRequest) return reply(route, JSON.stringify({ action: 'image', prompt: sceneDescription, canvas: 'landscape' }))
+      if (input === daytimeRequest) {
+        assert.ok(messages.some(message => message.role === 'assistant' && message.content.includes(sceneDescription)))
+        return reply(route, JSON.stringify({ action: 'image', prompt: daytimeDescription }))
+      }
+      if (input === posterRequest) return reply(route, JSON.stringify({ action: 'clarify', question: posterQuestion }))
+      if (input === '秋季读书会') {
+        assert.match(system, /待补充任务/)
+        assert.ok(system.includes(posterRequest) && system.includes(posterQuestion))
+        return reply(route, JSON.stringify({ action: 'image', prompt: posterDescription, canvas: 'portrait' }))
+      }
+      return reply(route, '{"action":"chat"}')
+    }
     return route.fulfill({
       status: 404,
       contentType: 'application/json',
@@ -166,7 +204,10 @@ try {
     throw new Error('code generation request was incorrectly routed to image generation')
   }
 
-  const prompt = '帮我生成一张银色航天器停在火星基地的图片，清晨阳光，电影感'
+  await composer.fill('怎么拍出一张有电影感的雨夜照片？')
+  assert.equal(await page.locator('.composer-auto-route').count(), 0)
+
+  const prompt = '给我一张银色航天器停在火星基地的照片'
   await composer.fill(prompt)
   const automaticGenerationRoute = page.locator('.composer-auto-route')
   await automaticGenerationRoute
@@ -194,6 +235,9 @@ try {
   if (!(await generatingState.getByText(/正在载入并绘制/).count())) {
     throw new Error('inline image generation animation is missing status text')
   }
+  assert.equal(await generatingState.locator('.inline-image-progress').count(), 0)
+  assert.equal(await generatingState.locator('.task-status-elapsed').count(), 1)
+  assert.equal(routeRequests, 0)
   await page.waitForFunction(
     () => document.body.innerText.includes('图片已根据你的描述在本地生成'),
     undefined,
@@ -233,47 +277,10 @@ try {
     throw new Error('follow-up code request was incorrectly routed to image editing')
   }
 
-  const editPrompt = '再加一点蓝色，并让灯光更自然'
-  await composer.fill(editPrompt)
-  const automaticEditRoute = page.locator('.composer-auto-route')
-  await automaticEditRoute
-    .getByText('将继续修改上一张图片 · FLUX.2 Klein 4B', { exact: true })
-    .waitFor()
-  await page.screenshot({
-    path: '/private/tmp/shotai-image-context-edit.png',
-    fullPage: false,
-  })
-  await composer.press('Enter')
-  const editingState = page.locator('.inline-image-generating')
-  await editingState.waitFor({
-    state: 'visible',
-    timeout: 5_000,
-  })
-  await editingState.getByText(/正在参考原图进行修改/).waitFor()
-  await page.waitForFunction(
-    () => document.body.innerText.includes('已根据上一张图片和你的新要求继续修改'),
-    undefined,
-    { timeout: 10_000 },
-  )
-  if (
-    !capturedEditRequest?.prompt?.includes(`原始画面描述：${prompt}`) ||
-    !capturedEditRequest?.prompt?.includes(`本次修改要求：${editPrompt}`) ||
-    !capturedEditRequest?.prompt?.includes('只执行本次要求') ||
-    capturedEditRequest?.init_images?.length !== 1 ||
-    !capturedEditRequest.init_images[0].startsWith('data:image/png;base64,') ||
-    capturedEditRequest?.denoising_strength !== 0.32 ||
-    capturedEditRequest?.width !== 1024 ||
-    capturedEditRequest?.height !== 1024 ||
-    capturedEditRequest?.steps !== 12 ||
-    capturedEditRequest?.cfg_scale !== 1
-  ) {
-    throw new Error(
-      `image edit request is incorrect: ${JSON.stringify(capturedEditRequest)}`,
-    )
-  }
-  if ((await page.locator('.message-image-grid img').count()) !== 2) {
-    throw new Error('generated image and context-edited result were not rendered in chat')
-  }
+  await composer.fill('再加一点蓝色，并让灯光更自然')
+  assert.equal(await page.locator('.composer-auto-route').count(), 0)
+  assert.equal(editRequests, 0)
+  await composer.fill('')
   await page.waitForTimeout(600)
   const storedHistoryCount = await page.evaluate(
     () =>
@@ -294,42 +301,77 @@ try {
         }
       }),
   )
-  if (storedHistoryCount !== 2) {
+  if (storedHistoryCount !== 1) {
     throw new Error(`generated image was not saved: ${storedHistoryCount}`)
   }
   await page.reload({ waitUntil: 'networkidle' })
   await page.locator('.message-image-grid img').first().waitFor({ timeout: 5_000 })
-  if ((await page.locator('.message-image-grid img').count()) !== 2) {
+  if ((await page.locator('.message-image-grid img').count()) !== 1) {
     throw new Error('generated conversation image did not survive reload')
   }
 
   const preview = page.locator('.image-result-preview').last()
-  await preview.getByRole('button', { name: '对比', exact: true }).click()
-  await preview.getByRole('slider', { name: '调整前后对比位置' }).fill('35')
-  assert.ok((await preview.locator('.image-result-original').getAttribute('style')).includes('65%'))
-  await preview.getByRole('button', { name: '以原图继续' }).click()
-  await page.getByLabel('移除参考图', { exact: false }).click()
-  await preview.getByRole('button', { name: '圈选', exact: true }).click()
-  const box = await preview.locator('.image-result-surface').boundingBox()
-  assert.ok(box)
-  await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.18)
-  await page.mouse.down()
-  await page.mouse.move(box.x + box.width * 0.63, box.y + box.height * 0.53, { steps: 5 })
-  await page.mouse.up()
-  await preview.getByRole('button', { name: '修改选区', exact: true }).click()
-  await page.getByText('· 已选局部编辑区域', { exact: false }).waitFor()
-  const editComposer = page.getByLabel('描述想要的画面')
-  await editComposer.fill('让选区颜色更亮')
-  await editComposer.press('Enter')
-  await page.waitForFunction(() => document.querySelectorAll('.image-result-preview').length >= 4
-    && !document.querySelector('.inline-image-generating'))
-  assert.equal(capturedEditRequest.width, 256)
-  assert.equal(capturedEditRequest.height, 256)
+  await preview.getByRole('button', { name: '下载图片', exact: true }).waitFor()
+  const enlarge = preview.getByRole('button', { name: /放大查看图片/ })
+  const original = await enlarge.locator('img').getAttribute('src')
+  await enlarge.click()
+  const viewer = page.locator('.el-image-viewer__wrapper')
+  await viewer.waitFor({ state: 'visible' })
+  assert.equal(await viewer.locator('img').getAttribute('src'), original)
+  await page.keyboard.press('Escape')
+  await viewer.waitFor({ state: 'hidden' })
+  assert.ok(await enlarge.evaluate(button => button === document.activeElement))
+  await page.keyboard.press('Enter')
+  await viewer.waitFor({ state: 'visible' })
+  await viewer.locator('.el-image-viewer__close').click()
+  await viewer.waitFor({ state: 'hidden' })
+  for (const label of ['继续修改', '圈选', '对比', '以原图继续']) {
+    assert.equal(await preview.getByRole('button', { name: label, exact: true }).count(), 0)
+  }
+  assert.equal(editRequests, 0)
+
+  const send = async (input) => {
+    await composer.fill(input)
+    await composer.press('Enter')
+  }
+  const waitForImage = (count) => page.waitForFunction(
+    expected => document.querySelectorAll('.message-image-grid img').length === expected,
+    count,
+  )
+  await send(sceneRequest)
+  await waitForImage(2)
+  assert.equal(capturedRequest.prompt, sceneDescription)
+  assert.equal(capturedRequest.size, '1152x768')
+
+  await send(daytimeRequest)
+  await waitForImage(3)
+  assert.equal(capturedRequest.prompt, daytimeDescription)
+
+  await send(posterRequest)
+  await page.getByText(posterQuestion, { exact: true }).waitFor()
+  failNextImage = true
+  await send('秋季读书会')
+  const retryImage = page.getByRole('button', { name: '重试本次请求', exact: true })
+  await retryImage.waitFor()
+  const routesBeforeRetry = routeRequests
+  await retryImage.click()
+  await waitForImage(4)
+  assert.equal(routeRequests, routesBeforeRetry)
+  assert.equal(capturedRequest.prompt, posterDescription)
+  assert.equal(capturedRequest.size, '768x1152')
+
+  await send('怎么拍出一张有电影感的雨夜照片？')
+  await page.getByText('夜景拍摄可以使用慢门和三脚架。', { exact: true }).waitFor()
+  assert.equal(await page.locator('.message-image-grid img').count(), 4)
+  const previousRouteRequests = routeRequests
+  await send('你好')
+  await page.getByText('你好，有什么可以帮你？', { exact: true }).waitFor()
+  assert.equal(routeRequests, previousRouteRequests)
 
   await page.getByRole('button', { name: '打开设置', exact: true }).click()
   await page.getByRole('button', { name: '图片能力', exact: true }).click()
   await page.getByText('服务已启动，尚未试出图').waitFor()
-  await page.getByRole('button', { name: '导入图片能力', exact: true }).click()
+  await page.getByRole('button', { name: '导入图片模型', exact: true }).click()
   await page.getByText('已观察到图片进程使用 CUDA 显存').waitFor()
   await page.screenshot({ path: '/private/tmp/shotai-150-image-settings.png' })
   await page.keyboard.press('Escape')
@@ -337,6 +379,25 @@ try {
   await page.screenshot({
     path: '/private/tmp/shotai-image-generation.png',
     fullPage: false,
+  })
+
+  async function checkQualityPreset(file, expected) {
+    activeModelFile = file
+    qualityRequest = undefined
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.getByRole('button', { name: '新建对话', exact: true }).click()
+    const request = page.waitForRequest('**/image/sdapi/v1/txt2img')
+    await send(sceneRequest)
+    await request
+    await waitForImage(1)
+    assert.equal(await page.locator('.message-image-grid img').first().getAttribute('src'), `data:image/png;base64,${fixtureImage}`)
+    assert.deepEqual(qualityRequest, { prompt: sceneDescription, ...expected, batch_size: 1 })
+  }
+  await checkQualityPreset('juggernautXL_ragnarok.safetensors', {
+    width: 1152, height: 896, steps: 30, cfg_scale: 6, sampler_name: 'DPM++ 2M SDE', scheduler: 'karras',
+  })
+  await checkQualityPreset('z_image_turbo-Q8_0.gguf', {
+    width: 1152, height: 768, steps: 8, cfg_scale: 1, sampler_name: 'Euler',
   })
 
   console.log(
@@ -347,20 +408,27 @@ try {
         automaticModelRouting: true,
         chatModelUnchanged: true,
         imageRequestCorrect: true,
-        progressCompleted: true,
+        ragnarokQualityPreset: true,
+        zImageNativeEightSteps: true,
+        indeterminateLocalProgress: true,
+        semanticImageRouting: true,
+        usesPriorImageDescription: true,
+        clarificationResumesImageTask: true,
+        imageRetryPreservesResolvedRequest: true,
+        greetingsSkipTaskRouting: true,
         zeroClickImageGeneration: true,
-        contextAwareImageEditing: true,
+
         nonImageRequestsStayInChat: true,
         inlineAnimationVisible: true,
-        imageToImageRequestCorrect: true,
-        previousImageReused: true,
-        adaptiveEditStrengthApplied: true,
+
         automaticRouteScreenshot: '/private/tmp/shotai-image-auto-route.png',
-        contextEditScreenshot: '/private/tmp/shotai-image-context-edit.png',
+
         previewRendered: true,
+        fullSizePreview: true,
+        referenceImageEditingRemoved: true,
         downloadAvailable: true,
         localHistoryRestored: true,
-        compareAndSelectRegion: true,
+
         imageSettingsImportFlow: true,
         screenshot: '/private/tmp/shotai-image-generation.png',
       },

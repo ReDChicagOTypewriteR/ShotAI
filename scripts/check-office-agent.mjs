@@ -8,7 +8,7 @@ XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['分类', '金�
 const excel = [...XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' })]
 const word = [...await Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph({ children: [new TextRun('原始'), new TextRun('内容')] }), new Paragraph('保留信息')] }] }))]
 const browser = await chromium.launch({ headless: true, executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' })
-const actions = [], seen = []
+const actions = [], seen = [], injections = []
 let native = true, unsupported = false, slow = false, summaries = 0
 const action = (tool, args = {}) => ({ tool, arguments: args })
 try {
@@ -22,6 +22,19 @@ try {
       return route.fulfill({ contentType: 'application/x-ndjson', body: JSON.stringify({ message: { content: `片段摘要${summaries}` }, done: true }) + '\n' })
     }
     if (unsupported && body.tools) return route.fulfill({ status: 400, json: { error: 'tools unsupported' } })
+    const injection = injections[0]
+    if (injection && injection.before === actions.length) {
+      injections.shift()
+      const error = `llama-server returned invalid tool call arguments for "${injection.tool}": unexpected end of JSON input`
+      assert.equal(Boolean(body.tools), injection.native)
+      if (injection.stream) {
+        return route.fulfill({
+          contentType: 'application/x-ndjson',
+          body: JSON.stringify({ message: { content: '{' }, done: false }) + '\n' + JSON.stringify({ error, status: 500 }) + '\n',
+        })
+      }
+      return route.fulfill({ status: 500, json: { error } })
+    }
     const next = actions.shift()
     assert.ok(next, 'Unexpected extra model request')
     if (slow) await new Promise(resolve => setTimeout(resolve, 300))
@@ -33,6 +46,7 @@ try {
   await page.evaluate(() => { window.agentFixtures = {} })
   async function run(sequence, settings = {}) {
     actions.push(...sequence)
+    injections.push(...(settings.injections || []))
     return page.evaluate(async ({ excel, word, settings }) => {
       const { runOfficeAgent } = await import('/src/services/officeAgent.ts')
       const { extractKnowledgeText } = await import('/src/services/knowledge.ts')
@@ -44,7 +58,7 @@ try {
         ? [{ id: 'd1', name: '长文档.txt', text, load: async () => undefined }]
         : [{ id: 's1', name: '明细.xlsx', load: async () => new File([new Uint8Array(excel)], '明细.xlsx') },
           { id: 'w1', name: '说明.docx', load: async () => new File([new Uint8Array(word)], '说明.docx') }]
-      const result = await runOfficeAgent({ model: 'qwen3.5-test', modelLimit: 32768, contextLength: 0, capabilities: settings.json ? ['thinking'] : ['tools', 'thinking'], reasoning: settings.reasoning || 'auto',
+      const result = await runOfficeAgent({ model: 'qwen3.5-test', modelLimit: 32768, contextLength: settings.contextLength ?? 0, capabilities: settings.json ? ['thinking'] : ['tools', 'thinking'], reasoning: settings.reasoning || 'auto',
         request: '核对资料，计算合计并生成结果', history: [], sources, signal: controller.signal, maxSteps: settings.maxSteps, maxRequests: settings.maxRequests,
         timeoutMs: settings.timeoutMs || 30000 })
       const fileResults = []
@@ -55,7 +69,7 @@ try {
           const ws = new TaskWorkspace([{ id: 'out', name: output.name, load: async () => output }], controller.signal)
           await ws.readSheet('out', '结果1')
           fileResults.push({ name: file.fileName, rows: ws.table('data1').rows, checks: file.checks })
-        } else if (file.fileName.endsWith('.pdf')) fileResults.push({ name: file.fileName, checks: file.checks, bytes: file.blob.size })
+        } else if (file.fileName.endsWith('.pdf')) fileResults.push({ name: file.fileName, checks: file.checks, text: await extractKnowledgeText(output), bytes: file.blob.size })
       }
       return { answer: result.answer, files: fileResults, evidence: result.evidence, steps: result.steps, warnings: result.warnings }
     }, { excel, word, settings })
@@ -111,17 +125,39 @@ try {
   for (const kind of ['excel', 'word', 'pdf']) {
     for (let round = 0; round < 10; round++) {
       const start = seen.length
+      const reference = action('read_document', { sourceId: 'w1', count: 7 })
       const sequence = kind === 'excel'
-        ? [action('create_table', { columns: ['项目', '金额'], rows: [['会议', round]] }),
-          action('write_file', { kind, name: '连续生成.xlsx', dataIds: ['data1'], evidenceIds: [] })]
-        : [action('write_file', { kind, name: kind === 'word' ? '连续生成.docx' : '连续生成.pdf',
-          blocks: [{ type: 'paragraph', text: '连续生成内容' }], evidenceIds: [] })]
-      const output = await run([...sequence, action('finish', { answer: '文件已经生成。' })], { empty: true, reasoning: round % 2 ? 'off' : 'auto' })
-      assert.equal(output.files.length, 1)
+        ? [reference, action('create_table', { columns: ['项目'], rows: [['原始内容']], evidenceIds: ['依据1'] }),
+          action('write_file', { kind, name: '连续生成.xlsx', dataIds: ['data1'], evidenceIds: ['依据1'] })]
+        : [reference, action('write_file', { kind, name: kind === 'word' ? '连续生成.docx' : '连续生成.pdf',
+          blocks: [{ type: 'paragraph', text: '连续生成内容' }], evidenceIds: ['依据1'] })]
+      const failWrite = round === 1
+      const finish = action('finish', { answer: '文件已经生成。' })
+      const output = await run([...sequence, finish], { reasoning: round % 2 ? 'off' : 'auto',
+        ...(failWrite ? { injections: [{ before: 2, tool: 'write_file', native: true, stream: true }] } : {}) })
+      assert.equal(output.files.length, 1, JSON.stringify({ kind, round, output }))
       assert.ok(output.files[0].checks.length)
+      assert.equal(output.steps.filter(step => step.tool === 'read_document' && step.status === 'completed').length, 1)
+      if (kind === 'pdf') assert.match(output.files[0].text, /连续生成内容/)
+      if (failWrite) {
+        assert.equal(output.steps.filter(step => step.tool === 'write_file' && step.status === 'completed').length, 1)
+        assert.ok(seen.slice(start).some(body => body.format && JSON.stringify(body.messages).includes('上一步指令在执行前中断')))
+      }
       assert.equal(seen[start].think, false)
     }
   }
+  const retained = await run(
+    [action('write_file', { kind: 'word', name: '已写入.docx', blocks: [{ type: 'paragraph', text: '已验证正文' }], evidenceIds: [] })],
+    { empty: true, injections: [{ before: 0, tool: 'finish', native: true }, { before: 0, tool: 'finish', native: false, stream: true }] },
+  )
+  assert.deepEqual(retained.files.map(file => file.name), ['已写入.docx'])
+  assert.match(retained.answer, /已完成并核验/)
+  assert.equal(injections.length, 0)
+  const compactStart = seen.length
+  const compact = await run([action('read_document', { sourceId: 'w1', count: 10 }), action('finish', { answer: '已读取。' })], { contextLength: 4096 })
+  assert.equal(compact.evidence.length, 1)
+  assert.equal(seen[compactStart].format, 'json')
+  console.log(JSON.stringify({ recoveredAfterReadAndBeforeWrite: true, savedOnce: true, preservedFileOnFailedFinish: true, compactContext: true }))
   console.log(JSON.stringify({ consecutiveOfficeGeneration: { excel: 10, word: 10, pdf: 10 }, autoAndOffReasoning: true, realFileValidation: true }))
 
   native = false; unsupported = true

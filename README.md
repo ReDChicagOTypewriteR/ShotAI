@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 1.5.1" src="https://img.shields.io/badge/version-v1.5.1-2496ed?style=flat" />
+  <img alt="Version 1.5.2" src="https://img.shields.io/badge/version-v1.5.2-2496ed?style=flat" />
   <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-0078d4?style=flat&amp;logo=windows11&amp;logoColor=white" />
   <img alt="Ubuntu x64" src="https://img.shields.io/badge/Ubuntu-22.04%20x64-e95420?style=flat&amp;logo=ubuntu&amp;logoColor=white" />
   <img alt="Ollama" src="https://img.shields.io/badge/Ollama-supported-111111?style=flat&amp;logo=ollama&amp;logoColor=white" />
@@ -54,7 +54,7 @@ ShotAI 负责界面、模型管理、任务路由、文件处理和局域网共�
 
 ## 快速开始
 
-安装对应平台的软件包，在主机导入模型，然后通过 `http://主机IPv4地址:9090` 在可信局域网中使用。安装包不包含模型权重或 NVIDIA 驱动；Ubuntu DEB 内置图片运行组件，Windows 提供可选扩展。
+安装对应平台的软件包，在主机导入模型，然后通过 `http://主机IPv4地址:9090` 在可信局域网中使用。安装包不包含模型权重或 NVIDIA 驱动；Ubuntu 自带图片运行组件，Windows 提供可选图片扩展。
 
 详细步骤见[安装与部署指南](docs/INSTALLATION.md)。
 
@@ -73,13 +73,13 @@ ShotAI 通过运行组件支持多个开放模型厂商，不绑定单一模型�
 
 ## 下载与版本
 
-**当前版本 1.5.1** · Ubuntu 离线生图与公式排版。各版本提供 Ubuntu DEB 和 Windows EXE，详情见[更新日志](docs/UPDATES.md)。
+**当前版本 1.5.2** · 对话任务、办公可靠性与生图优化。各版本提供 Ubuntu DEB 和 Windows EXE，详情见[更新日志](docs/UPDATES.md)。
 
 | 平台 / 方式 | 下载或说明 |
 | --- | --- |
-| Windows 10/11 x86_64 | [EXE 安装包](https://github.com/ReDChicagOTypewriteR/ShotAI/releases/download/v1.5.1/ShotAI-1.5.1-Windows-x64-Ollama-CUDA12-Setup.exe) |
-| Ubuntu 22.04 x86_64 | [DEB 安装包](https://github.com/ReDChicagOTypewriteR/ShotAI/releases/download/v1.5.1/ShotAI-1.5.1-Ubuntu-22.04-x86_64-Ollama-CUDA12.deb) |
-| 文件校验 | [SHA256SUMS-1.5.1.txt](https://github.com/ReDChicagOTypewriteR/ShotAI/releases/download/v1.5.1/SHA256SUMS-1.5.1.txt) |
+| Windows 10/11 x86_64 | [EXE 安装包](https://github.com/ReDChicagOTypewriteR/ShotAI/releases/download/v1.5.2/ShotAI-1.5.2-Windows-x64-Ollama-CUDA12-Setup.exe) |
+| Ubuntu 22.04 x86_64 | [DEB 安装包](https://github.com/ReDChicagOTypewriteR/ShotAI/releases/download/v1.5.2/ShotAI-1.5.2-Ubuntu-22.04-x86_64-Ollama-CUDA12.deb) |
+| 文件校验 | [SHA256SUMS-1.5.2.txt](https://github.com/ReDChicagOTypewriteR/ShotAI/releases/download/v1.5.2/SHA256SUMS-1.5.2.txt) |
 | 图片运行扩展 | [安装说明](docs/INSTALLATION.md) |
 
 ## 项目结构

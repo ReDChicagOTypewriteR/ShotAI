@@ -152,12 +152,19 @@ async function readWorkbook(file: File) {
 
 export async function previewExcelWorkbook(
   file: File,
+  request = '',
+  maxCharacters = MAX_PREVIEW_CHARACTERS,
 ): Promise<ExcelWorkbookPreview> {
   const { XLSX, workbook } = await readWorkbook(file)
   const sections: string[] = []
   let truncated = false
 
-  for (const sheetName of workbook.SheetNames) {
+  const mentioned = workbook.SheetNames.filter(name => request.includes(name))
+  const sheetNames = [...mentioned, ...workbook.SheetNames.filter(name => !mentioned.includes(name))]
+  const addresses = [...request.matchAll(/(?<![A-Za-z0-9])\$?([A-Za-z]{1,3})\$?(\d{1,7})(?![A-Za-z0-9])/g)]
+    .map(match => match[1].toUpperCase() + match[2])
+  let used = 0
+  for (const sheetName of sheetNames) {
     const sheet = workbook.Sheets[sheetName]
     if (!sheet) continue
     const reference = sheet['!ref'] || 'A1:A1'
@@ -169,6 +176,10 @@ export async function previewExcelWorkbook(
     )
     if (lastRow < range.e.r || lastColumn < range.e.c) truncated = true
     const lines = [`工作表：${sheetName}；使用范围：${reference}`]
+    for (const address of new Set(addresses)) {
+      const cell = sheet[address]
+      if (cell) lines.push(`${address}=${JSON.stringify(cellDisplayValue(cell).slice(0, 240))}`)
+    }
 
     for (let row = range.s.r; row <= lastRow; row += 1) {
       const cells: string[] = []
@@ -180,16 +191,17 @@ export async function previewExcelWorkbook(
         if (value) cells.push(`${address}=${JSON.stringify(value)}`)
       }
       if (cells.length) lines.push(cells.join(' | '))
-      if (sections.join('\n\n').length + lines.join('\n').length > MAX_PREVIEW_CHARACTERS) {
+      if (used + lines.join('\n').length > maxCharacters) {
         truncated = true
         break
       }
     }
     sections.push(lines.join('\n'))
-    if (sections.join('\n\n').length > MAX_PREVIEW_CHARACTERS) break
+    used += sections.at(-1)!.length + 2
+    if (used >= maxCharacters) break
   }
 
-  const text = sections.join('\n\n').slice(0, MAX_PREVIEW_CHARACTERS)
+  const text = sections.join('\n\n').slice(0, maxCharacters)
   if (!text.trim()) throw new Error('没有从 Excel 文件中读取到有效单元格')
   return { fileName: file.name, text, truncated }
 }

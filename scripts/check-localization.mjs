@@ -87,8 +87,26 @@ try {
     console.error(await page.locator('body').innerText())
     throw error
   })
-  await page.getByRole('button', { name: 'Open settings', exact: true }).click()
-  await page.locator('#shotai-language').selectOption('zh-CN')
+  const settingsButton = page.getByRole('button', { name: 'Open settings', exact: true })
+  assert.equal(await settingsButton.count(), 1)
+  await settingsButton.click()
+  const navigation = page.getByRole('navigation', { name: 'Settings', exact: true })
+  for (const [name, panel] of [
+    ['Current conversation', 'conversation'],
+    ['Models and runtime', 'runtime'],
+    ['Image capabilities', 'image'],
+    ['Library search', 'knowledge'],
+    ['Data and cleanup', 'data'],
+    ['General', 'general'],
+  ]) {
+    const button = navigation.getByRole('button', { name, exact: true })
+    await button.click()
+    await page.locator('#settings-panel-' + panel).waitFor()
+    assert.equal(await button.getAttribute('aria-pressed'), 'true')
+    assert.equal(await page.locator('.settings-content > section:visible').count(), 1)
+  }
+  await page.locator('.el-select').filter({ has: page.locator('#shotai-language') }).click()
+  await page.getByRole('option', { name: '简体中文', exact: true }).click()
   await page.getByRole('heading', { name: '设置', exact: true }).waitFor()
   assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN')
   await page.getByText('本地数据已保存', { exact: true }).first().waitFor()
@@ -96,13 +114,15 @@ try {
   assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN')
   await page.getByText('中文回答保持原样', { exact: true }).waitFor()
   await page.getByRole('button', { name: '打开设置', exact: true }).click()
-  await page.locator('#shotai-language').selectOption('en')
+  await page.locator('.el-select').filter({ has: page.locator('#shotai-language') }).click()
+  await page.getByRole('option', { name: 'English', exact: true }).click()
   await page.getByRole('heading', { name: 'Settings', exact: true }).waitFor()
   await page.waitForTimeout(500)
   await page.screenshot({ path: '/private/tmp/shotai-settings-en.png' })
-  await page.locator('#shotai-language').selectOption('auto')
+  await page.locator('.el-select').filter({ has: page.locator('#shotai-language') }).click()
+  await page.getByRole('option', { name: 'Follow system', exact: true }).click()
   assert.equal(await page.locator('html').getAttribute('lang'), 'en')
-  await page.keyboard.press('Escape')
+  await page.locator('.settings-drawer .el-drawer__close-btn').click()
   await page.getByRole('button', { name: 'Open host monitor', exact: true }).click()
   await page.getByRole('textbox', { name: 'Administrator username', exact: true }).fill('admin')
   await page.getByRole('textbox', { name: 'Administrator password', exact: true }).fill('wrong-password')
@@ -111,10 +131,15 @@ try {
   await page.keyboard.press('Escape')
   await page.setViewportSize({ width: 375, height: 812 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.getByRole('button', { name: 'Open navigation', exact: true }).click()
   await page.getByRole('button', { name: 'Open settings', exact: true }).click()
   await page.locator('#shotai-language').waitFor()
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
   await page.screenshot({ path: '/private/tmp/shotai-settings-en-mobile.png' })
+  await navigation.getByRole('button', { name: 'Current conversation', exact: true }).click()
+  const mobileOptions = page.locator('#settings-panel-conversation')
+  await mobileOptions.locator('.settings-range').first().waitFor()
+  assert.ok(await mobileOptions.evaluate(panel => panel.scrollWidth <= panel.clientWidth + 1))
   const chinese = await browser.newPage({ locale: 'zh-CN' })
   await mock(chinese)
   await chinese.goto(url)

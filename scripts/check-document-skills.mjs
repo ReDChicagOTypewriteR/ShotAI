@@ -58,6 +58,7 @@ function planForRequest(payload) {
     }
   }
   if (!user.includes('Original PDF content')) throw new Error('PDF source text was not sent')
+  assert.doesNotMatch(user, /UNCHANGED PAGE ONE/)
   return {
     mode: 'edit',
     fileName: '修改后的报告.pdf',
@@ -81,6 +82,7 @@ async function downloadArtifact(page, namePattern) {
 let routeCount = 0
 let storyPlanAttempts = 0
 let storyProseAttempts = 0
+let secondPdfAttempts = 0
 const editFormats = { word: [], pdf: [] }
 const grammarError = {
   error: { code: 400, message: 'Failed to initialize samplers: failed to parse grammar', type: 'invalid_request_error' },
@@ -97,6 +99,7 @@ async function assertPdfPages(bytes) {
 
 try {
   const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1440, height: 960 } })
+  await page.addInitScript(() => { delete ReadableStream.prototype[Symbol.asyncIterator] })
   await page.route('**/ollama/api/**', async (route) => {
     const request = route.request()
     const pathname = new URL(request.url()).pathname
@@ -118,7 +121,7 @@ try {
     if (pathname.endsWith('/show')) {
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({
         details: { format: 'gguf', family: 'qwen3.5', parameter_size: '9B', quantization_level: 'Q4_K_M' },
-        capabilities: ['completion'], model_info: { 'qwen3.5.context_length': 32768 },
+        capabilities: ['completion'], model_info: { 'qwen3.5.context_length': 4096 },
       }) })
     }
     if (pathname.endsWith('/chat')) {
@@ -143,6 +146,19 @@ try {
           contentType: 'application/x-ndjson',
           body: JSON.stringify({ message: { content: JSON.stringify(choice) }, done: true }) + '\n',
         })
+      }
+      if (routeCount === 7) {
+        assert.equal(payload.options.num_ctx, 4096)
+        assert.ok(payload.options.num_predict < payload.options.num_ctx / 2)
+        assert.doesNotMatch(payload.messages.at(-1).content, /Original PDF content|原始 Word 内容|需要保留的信息/)
+        secondPdfAttempts++
+        if (secondPdfAttempts === 1) {
+          return route.fulfill({ status: 400, json: { error: 'request (6460 tokens) exceeds the available context size (4096 tokens)' } })
+        }
+        return route.fulfill({ contentType: 'application/x-ndjson', body: JSON.stringify({
+          message: { content: JSON.stringify({ mode: 'create', fileName: '第二份清单.pdf', blocks: [{ type: 'paragraph', text: '第二份文件的独立正文' }] }) },
+          done: true,
+        }) + '\n' })
       }
       if (routeCount === 2 || routeCount === 4) {
         const kind = routeCount === 2 ? 'word' : 'pdf'
@@ -210,7 +226,9 @@ try {
   if (!createdWordText.includes('Ubuntu 文档能力已经完成')) throw new Error('Word creation failed')
 
   const sourceWord = new Document({ sections: [{ children: [
-    new Paragraph('原始 Word 内容'), new Paragraph('需要保留的信息'),
+    ...Array.from({ length: 260 }, () => new Paragraph('需要保留的信息。'.repeat(10))),
+    new Paragraph('原始 Word 内容'),
+    ...Array.from({ length: 20 }, () => new Paragraph('末尾资料也要保留。'.repeat(10))),
   ] }] })
   const sourceWordBuffer = await Packer.toBuffer(sourceWord)
   await page.locator('input[type="file"].visually-hidden-input').setInputFiles({
@@ -218,7 +236,7 @@ try {
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     buffer: sourceWordBuffer,
   })
-  await editor.fill('把正文更新为修改后的 Word 内容')
+  await editor.fill('把“原始 Word 内容”更新为“修改后的 Word 内容”')
   await page.getByRole('button', { name: '发送消息', exact: true }).waitFor()
   await page.waitForFunction(() => !document.querySelector('.composer-action-button')?.disabled)
   await editor.press('Enter')
@@ -226,7 +244,9 @@ try {
   const editedWord = await downloadArtifact(page, /修改后的说明\.docx/)
   const editedWordText = (await mammoth.extractRawText({ buffer: editedWord })).value
   if (!editedWordText.includes('修改后的 Word 内容')) throw new Error('Word edit failed')
-  if (!editedWordText.includes('需要保留的信息')) throw new Error('Word edit lost untouched text')
+  const originalWordText = (await mammoth.extractRawText({ buffer: sourceWordBuffer })).value
+  assert.ok(originalWordText.length > 20_000)
+  assert.equal(editedWordText, originalWordText.replace('原始 Word 内容', '修改后的 Word 内容'))
 
 
 
@@ -237,14 +257,16 @@ try {
   await assertPdfPages(createdPdf)
 
   const sourcePdf = await PDFDocument.create()
+  const firstPage = sourcePdf.addPage([595, 842])
   const sourcePage = sourcePdf.addPage([595, 842])
   const sourceFont = await sourcePdf.embedFont(StandardFonts.Helvetica)
+  firstPage.drawText('UNCHANGED PAGE ONE', { x: 60, y: 760, font: sourceFont })
   sourcePage.drawText('Original PDF content', { x: 60, y: 760, font: sourceFont, size: 16 })
   const sourcePdfBytes = await sourcePdf.save()
   await page.locator('input[type="file"].visually-hidden-input').setInputFiles({
     name: '原始报告.pdf', mimeType: 'application/pdf', buffer: Buffer.from(sourcePdfBytes),
   })
-  await editor.fill('将报告内容更新为 Updated PDF content')
+  await editor.fill('将报告第 2 页的内容更新为 Updated PDF content')
   await page.waitForFunction(() => !document.querySelector('.composer-action-button')?.disabled)
   await editor.press('Enter')
   await page.getByText('已修改 PDF 内容').waitFor({ timeout: 20_000 }).catch(async (error) => {
@@ -253,6 +275,12 @@ try {
   })
   const editedPdf = await downloadArtifact(page, /修改后的报告\.pdf/)
   await assertPdfPages(editedPdf)
+  const reimportedPdf = await page.evaluate(async (bytes) => {
+    const { extractKnowledgeText } = await import('/src/services/knowledge.ts')
+    return extractKnowledgeText(new File([new Uint8Array(bytes)], '修改后的报告.pdf'))
+  }, [...editedPdf])
+  assert.match(reimportedPdf, /Updated PDF content/)
+  assert.doesNotMatch(reimportedPdf, /UNCHANGED PAGE ONE/)
   // The PDF request reuses the model's schema downgrade learned by Word.
   assert.deepEqual(editFormats, { word: ['schema', 'json'], pdf: ['json', 'prompt'] })
   assert.equal(await page.locator('.task-error').count(), 0)
@@ -287,6 +315,13 @@ try {
   assert.doesNotMatch(storyText, /不完整的正文/)
   assert.equal(await page.locator('.task-error').count(), 0)
 
+  await editor.fill('生成一份 PDF 名称为第二份清单')
+  await editor.press('Enter')
+  const secondPdf = await downloadArtifact(page, /第二份清单\.pdf/)
+  await assertPdfPages(secondPdf)
+  assert.equal(secondPdfAttempts, 2)
+  assert.equal(await page.locator('.task-error').count(), 0)
+
   const visibleDateTimes = await page.locator('.message-footer > span:first-child').allInnerTexts()
   if (!visibleDateTimes.some((value) => /\d{4}\/\d{2}\/\d{2}.*\d{2}:\d{2}/.test(value))) {
     throw new Error(`message date and time missing: ${visibleDateTimes.join(' | ')}`)
@@ -301,7 +336,7 @@ try {
     manualSkillEntry: false, wordCreate: true, wordEdit: true, pdfCreate: true, pdfEdit: true,
     wordGrammarErrorRecovered: true, pdfGrammarErrorRecovered: true,
     standaloneWordMisrouteRecovered: true, proseFallbackVerified: true,
-    excelToWord: true,
+    excelToWord: true, legacyPdfStreams: true, longWordScopedEdit: true, pdfPageScopeAndReimport: true, secondGenerationAt4kRecovered: true,
     messageDateTime: true, desktopPetRemoved: true,
   }, null, 2))
 } finally {

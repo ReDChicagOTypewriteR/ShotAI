@@ -9,14 +9,66 @@
 .new-chat-button { box-shadow: none !important; }
 .brand-subtitle { letter-spacing: .12em; }
 .section-label { font-size: 12px; }
-.conversation-section [class*="conversations-item"],
-.conversation-section [class*="conversations__item"] { color: var(--text-secondary); }
-.conversation-section [class*="label"] { color: inherit; }
-.conversation-section [class*="active"] { color: var(--text) !important; }
-.conversation-section .elx-conversations-item__label { color: var(--text-secondary) !important; font-size: 13px; }
-.conversation-section .elx-conversations-item--active { background: var(--surface-hover) !important; border-radius: 10px; }
-.conversation-section .elx-conversations-item--active .elx-conversations-item__label { color: var(--text) !important; }
-.conversation-section .elx-conversations__list { width: 100% !important; }
+.conversation-section {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.conversation-section > :is(.section-label, .conversation-search) { flex: none; }
+.conversation-section .elx-conversations {
+  flex: 1;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  box-shadow: none;
+}
+.conversation-section .elx-conversations-item {
+  margin-right: 8px;
+  padding: 6px 8px 6px 10px;
+  color: var(--text-secondary);
+  border-radius: 10px;
+}
+.conversation-section .elx-conversations-item__content {
+  gap: 6px;
+  height: auto;
+  min-height: 32px;
+}
+.conversation-section .elx-conversations-item__content-main { min-width: 0; }
+.conversation-row-title {
+  display: -webkit-box;
+  min-width: 0;
+  max-height: 2.9em;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.conversation-section .elx-conversations-item:is(:hover, :focus-within, .elx-conversations-item--active) {
+  background: var(--surface-hover) !important;
+  color: var(--text);
+}
+.conversation-section .elx-conversations-item__dropdown-menu-container { flex: none; }
+.conversation-row-menu {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 15px;
+  cursor: pointer;
+}
+.conversation-row-menu:hover { background: var(--surface-soft); color: var(--text); }
+@media (hover: hover) {
+  .elx-conversations-item:not(:hover, :focus-within, .elx-conversations-item--active, .elx-conversations-item--menu-opened) .conversation-row-menu {
+    opacity: 0;
+  }
+}
 
 .chat-topbar { box-shadow: none; }
 .model-choice.el-select-dropdown__item { height: auto; min-height: 62px; padding: 10px 18px; line-height: 1.5; }
@@ -38,7 +90,6 @@
 .empty-prompt-list button:hover, .quick-prompt-grid button:hover { transform: none; }
 
 .message-stage .elx-bubble-list__list { gap: 32px; }
-.message-stage .elx-bubble--start .elx-bubble__content-wrapper { width: min(82%, 820px); max-width: min(82%, 820px); flex-basis: 820px; }
 .message-stage .elx-bubble--start .message-content.is-assistant { border-left: 0 !important; padding: 8px 0 12px !important; }
 .message-stage .elx-bubble--end .message-content.is-user { border-right-color: var(--border-strong) !important; }
 .message-text { font-size: 16px; line-height: 1.85; overflow-wrap: anywhere; }
@@ -53,7 +104,6 @@
 .message-file-card.is-output { background: var(--task-surface); border-color: var(--border-strong); }
 .message-file-card.is-output .message-file-icon { color: var(--text); background: var(--surface-soft); border: 0; }
 
-.composer-shell { max-width: 960px; }
 .composer-input { border-radius: 18px; box-shadow: 0 8px 28px rgba(0, 0, 0, .1); min-height: 60px; padding: 7px 10px; }
 .composer-input:focus-within { transform: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 8%, transparent); border-color: var(--text-muted); }
 .composer-textarea { min-width: 0; min-height: 44px; padding: 9px 4px; font-size: 16px; line-height: 1.6; outline: none !important; }
@@ -85,6 +135,7 @@
   color: var(--text-secondary);
   font-size: 13px;
   line-height: 1.5;
+  animation: task-appear var(--interaction-duration) ease-out;
 }
 .task-status-indicator { width: 12px; height: 12px; flex: 0 0 12px; border: 1.5px solid var(--border-strong); border-top-color: var(--text); border-radius: 50%; animation: task-spin 1s linear infinite; }
 .task-status-elapsed { color: var(--text-muted); font-variant-numeric: tabular-nums; font-size: 12px; }
@@ -122,6 +173,7 @@
   outline-offset: 3px;
 }
 @keyframes task-spin { to { transform: rotate(360deg); } }
+@keyframes task-appear { from { opacity: 0; transform: translateY(3px); } }
 .task-audit { margin: 16px 0; color: var(--text-secondary); font-size: 13px; }
 .task-audit summary, .task-evidence summary { min-height: 40px; padding: 10px 0; cursor: pointer; overflow-wrap: anywhere; }
 .task-audit ol { margin: 8px 0; padding-left: 24px; }
@@ -133,18 +185,16 @@
 .task-evidence p { white-space: pre-wrap; padding: 12px; background: var(--surface-soft); border-radius: 8px; overflow-wrap: anywhere; line-height: 1.7; }
 .task-warnings { margin-top: 12px; padding-left: 12px; border-left: 2px solid var(--warning); font-size: 12px; color: var(--text-secondary); }
 @media (max-width: 760px) {
-  .message-stage .elx-bubble--start .elx-bubble__content-wrapper { width: 100%; max-width: 100%; }
-  .message-stage .elx-bubble--end .elx-bubble__content-wrapper { width: 92%; max-width: 92%; }
   .message-stage .elx-bubble-list__list { gap: 24px; }
   .empty-chat-state { padding: 20px 0 32px; width: calc(100% - 32px); }
   .empty-prompt-list button { padding: 12px; }
-  .composer-shell { width: calc(100% - 16px); }
   .composer-meta { font-size: 11px; }
   .task-status button, .attachment-failure button, .task-error button { min-height: 44px; }
   .message-footer .el-button, .pending-document > button { min-width: 44px; min-height: 44px; }
   .pending-document > button { top: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .task-status { animation: none; }
   .task-status-indicator { animation: none; border-color: var(--text-muted); }
   .shot-app *, .shot-app *::before, .shot-app *::after { transition: none !important; scroll-behavior: auto !important; }
 }

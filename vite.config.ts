@@ -40,7 +40,7 @@ export default defineConfig({
           })
         },
       },
-      '^/image/': {
+      '^/image/(?:v1/(?:models|images/generations)|sdapi/v1/txt2img)(?:[?]|$)': {
         target: 'http://127.0.0.1:1234',
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/image/, ''),

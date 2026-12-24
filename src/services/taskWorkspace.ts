@@ -6,16 +6,16 @@ export interface TaskEvidence { id: string; sourceId: string; name: string; loca
 export interface DocumentSection { index: number; location: string; text: string }
 type Workbook = Awaited<ReturnType<typeof import('xlsx')['read']>>
 
-export function splitDocument(text: string): DocumentSection[] {
+export function splitDocument(text: string, sectionLength = 5000): DocumentSection[] {
   const sections: DocumentSection[] = []
   const pages = text.match(/第 \d+ 页\n[\s\S]*?(?=第 \d+ 页\n|$)/g) || [text]
   for (const page of pages) {
     const pageName = page.match(/^第 \d+ 页/)?.[0] || ''
     let start = 0
     while (start < page.length) {
-      const ideal = Math.min(start + 5000, page.length)
+      const ideal = Math.min(start + sectionLength, page.length)
       const boundary = page.lastIndexOf('\n', ideal)
-      const end = ideal === page.length || boundary < start + 2500 ? ideal : boundary + 1
+      const end = ideal === page.length || boundary < start + sectionLength / 2 ? ideal : boundary + 1
       const content = page.slice(start, end).trim()
       if (content) sections.push({ index: sections.length + 1, location: `${pageName ? pageName + ' · ' : ''}片段 ${sections.length + 1}`, text: content })
       start = end
@@ -32,7 +32,7 @@ export class TaskWorkspace {
   private workbooks = new Map<string, Workbook>()
   private tableNumber = 0
   private evidenceText = new Map<string, string>()
-  constructor(readonly sources: TaskSource[], readonly signal: AbortSignal) {}
+  constructor(readonly sources: TaskSource[], readonly signal: AbortSignal, private readonly sectionLength = 5000) {}
   check() { this.signal.throwIfAborted() }
   source(id: string) {
     const source = this.sources.find(source => source.id === id)
@@ -48,7 +48,7 @@ export class TaskWorkspace {
       const text = source.text && source.truncated === false ? source.text : file ? await extractKnowledgeText(file) : source.text || ''
       this.check()
       if (!text.trim()) throw new Error('来源没有可读取的文字')
-      this.documents.set(id, splitDocument(text))
+      this.documents.set(id, splitDocument(text, this.sectionLength))
     }
     return this.documents.get(id)!
   }
@@ -62,15 +62,21 @@ export class TaskWorkspace {
     return evidence.id
   }
   verifiedText(ids: string[]) { return ids.map(id => this.evidenceText.get(id) || '').join('\n') }
-  async readDocument(id: string, start = 1, count = 1) {
+  async readDocument(id: string, start?: number, count = 2) {
     const sections = await this.document(id)
-    if (!Number.isInteger(start) || start < 1 || start > sections.length || !Number.isInteger(count) || count < 1 || count > 2) throw new Error('片段范围无效，每次读取 1–2 个片段。')
     if (!this.reads.has(id)) this.reads.set(id, new Set())
-    const selected = sections.slice(start - 1, start - 1 + count)
-    return { totalSections: sections.length, readSections: selected.map(section => {
-      this.reads.get(id)!.add(section.index)
+    const covered = this.reads.get(id)!
+    const nextUnread = () => sections.find(section => !covered.has(section.index))?.index
+    start ??= nextUnread() ?? sections.length + 1
+    if (!Number.isInteger(start) || start < 1 || start > sections.length + 1 || !Number.isInteger(count)) {
+      throw new Error(`片段起点无效。可用片段为 1–${sections.length}，也可以省略 start 继续读取。`)
+    }
+    const selected = sections.slice(start - 1, start - 1 + Math.max(1, Math.min(2, count)))
+    const readSections = selected.map(section => {
+      covered.add(section.index)
       return { ...section, evidenceId: this.cite(id, section.location, section.text) }
-    }), coveredSections: this.reads.get(id)!.size }
+    })
+    return { totalSections: sections.length, readSections, coveredSections: covered.size, nextStart: nextUnread() ?? null }
   }
   async searchDocument(id: string, query: string) {
     if (typeof query !== 'string' || !query.trim()) throw new Error('检索词不能为空')

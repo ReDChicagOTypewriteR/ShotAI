@@ -8,7 +8,7 @@ const browser = await chromium.launch({
 const capturedChats = []
 
 try {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 960 } })
+  const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1440, height: 960 } })
   await page.route('**/ollama/api/**', async (route) => {
     const request = route.request()
     const pathname = new URL(request.url()).pathname
@@ -111,12 +111,12 @@ try {
     })
   })
 
-  await page.goto('http://127.0.0.1:5173/#workbench', {
+  await page.goto(`${process.env.SHOTAI_TEST_URL || 'http://127.0.0.1:5173'}/#workbench`, {
     waitUntil: 'networkidle',
     timeout: 20_000,
   })
   await page.waitForFunction(
-    () => document.body.innerText.includes('local-chat-test'),
+    () => document.querySelector('.model-select')?.textContent?.includes('local test'),
     undefined,
     { timeout: 20_000 },
   )
@@ -138,7 +138,7 @@ try {
     undefined,
     { timeout: 10_000 },
   )
-  await page.getByText(/本次将自动使用 qwen3\.6-vision-test/).waitFor()
+  await page.getByText(/本次将自动使用 Qwen 3\.6/).waitFor()
 
   const editor = page.locator('.composer-textarea')
   await editor.fill('请描述这张测试图片。')
@@ -149,7 +149,7 @@ try {
     { timeout: 20_000 },
   )
 
-  const capturedChat = capturedChats[0]
+  const capturedChat = capturedChats.find(chat => chat.messages?.some(message => message.images?.length))
   const userMessage = capturedChat?.messages?.findLast(
     (message) => message.role === 'user',
   )
@@ -176,7 +176,7 @@ try {
   const chatModelAfter = await page.locator('.model-select').innerText()
   if (
     chatModelBefore !== chatModelAfter ||
-    !chatModelAfter.includes('local-chat-test')
+    !chatModelAfter.includes('local test')
   ) {
     throw new Error('automatic vision routing changed the chat model')
   }
@@ -189,7 +189,7 @@ try {
     undefined,
     { timeout: 20_000 },
   )
-  const followUpChat = capturedChats[1]
+  const followUpChat = capturedChats.findLast(chat => chat.messages?.at(-1)?.content === '请继续分析刚才这张图片里的细节。')
   const followUpImageCount = followUpChat?.messages?.reduce(
     (total, message) => total + (message.images?.length ?? 0),
     0,

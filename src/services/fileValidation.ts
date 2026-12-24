@@ -35,7 +35,11 @@ export async function validateDocumentFile(result: DocumentSkillResult, blocks: 
   }
   const { PDFDocument } = await import('pdf-lib')
   if (!(await PDFDocument.load(await result.blob.arrayBuffer())).getPageCount() || !text.trim()) throw new Error('PDF 文件结构或内容为空')
-  return ['PDF 页面结构可读取', '生成计划非空', ...(headings.length ? ['要求章节已检查'] : [])]
+  const actual = await extractKnowledgeText(new File([result.blob], result.fileName, { type: result.mimeType }))
+  const expected = blocks.map(block => (block.type === 'bullet' ? '• ' : '') + block.text).join('')
+  const compact = (value: string) => value.replace(/\s/g, '')
+  if (compact(actual.replace(/^第 \d+ 页$/gm, '')) !== compact(expected)) throw new Error('PDF 回读内容与生成计划不一致')
+  return ['PDF 页面结构可读取', 'PDF 文本可回读', ...(headings.length ? ['要求章节已检查'] : [])]
 }
 export async function validateWordChanges(result: DocumentSkillResult, source: File, replacements: Array<{ find: string; replace: string }>) {
   let expected = await extractKnowledgeText(source)

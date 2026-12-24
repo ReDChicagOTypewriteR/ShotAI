@@ -5,6 +5,7 @@ import PendingDocument from './components/PendingDocument.vue'
 import TaskStatus from './components/TaskStatus.vue'
 import { DOCUMENT_ACCEPT, recognizeDocumentFile } from './services/fileRecognition'
 import LanguageSetting from './components/LanguageSetting.vue'
+import SettingsRange from './components/SettingsRange.vue'
 import RuntimeSettings from './components/RuntimeSettings.vue'
 import ImageCapabilitySettings from './components/ImageCapabilitySettings.vue'
 import ImageResultPreview from './components/ImageResultPreview.vue'
@@ -112,14 +113,15 @@ import {
 import {
   createDocumentPlanFromText,
   createDocumentSkillMessages,
+  DocumentScopeRequired,
   executeDocumentSkillPlan,
   parseDocumentSkillPlan,
   previewDocumentSkillFile,
   validateStandaloneDocumentBody,
 } from './services/documentSkill'
 import { createOfficeContext, createOfficeRouteMessages, explicitStandaloneFileKind, parseOfficeRoute, officeRouteSchema, standaloneFileTopic } from './services/officeTasks'
-import type { OfficeRoute, OfficeSource } from './services/officeTasks'
-import { shouldThink, taskBudget, fitTaskHistory } from './services/taskContext'
+import type { ImageCanvas, OfficeRoute, OfficeSource } from './services/officeTasks'
+import { shouldThink, taskBudget, fitTaskHistory, estimateTokens } from './services/taskContext'
 import { linkOperation, reportOfficeResult } from './services/clientIdentity'
 import type { ReasoningMode } from './services/taskContext'
 import type { TaskEvidence, TaskSource } from './services/taskWorkspace'
@@ -143,6 +145,7 @@ import type {
 import {
   deleteImageModelFile,
   generateImageWithLocalRuntime,
+  localImagePreset,
   getImageRuntimeStatus,
   restartImageRuntime,
   reuseOllamaModelFileForImages,
@@ -161,10 +164,9 @@ import {
 } from './services/system'
 import type { MonitorSnapshot, ShotAISystemInfo } from './services/system'
 
-type ViewKey = 'chat' | 'models' | 'knowledge' | 'diagnostics' | 'settings' | 'monitor'
+type ViewKey = 'chat' | 'models' | 'knowledge' | 'diagnostics' | 'monitor'
 type ModelStatus = 'ready' | 'sleeping' | 'checking'
 type OllamaConnectionState = 'checking' | 'online' | 'degraded' | 'offline'
-type ImageCanvas = 'square' | 'landscape' | 'portrait'
 type ComposerMode = 'chat' | 'image'
 
 interface RagSource {
@@ -238,11 +240,12 @@ interface DemoMessage {
   generationStatus?: string
   startedAt?: number
   generationError?: string
+  clarificationFor?: number
+  imageDescription?: string
+  imageCanvas?: ImageCanvas
   taskSteps?: TaskStep[]
   taskEvidence?: TaskEvidence[]
   taskWarnings?: string[]
-  imagePrompt?: string
-  imageSourceId?: string
 }
 
 interface LocalModel {
@@ -311,7 +314,17 @@ const showReasoning = ref(false)
 const modelDrawerOpen = ref(false)
 const diagnosticsDrawerOpen = ref(false)
 const settingsDrawerOpen = ref(false)
-const settingsSection = ref<'general' | 'image'>('general')
+const settingsSections = [
+  { id: 'general', label: '常规设置', icon: Setting },
+  { id: 'conversation', label: '当前对话', icon: Document },
+  { id: 'runtime', label: '模型与运行', icon: Cpu },
+  { id: 'image', label: '图片能力', icon: Picture },
+  { id: 'knowledge', label: '资料检索', icon: FolderOpened },
+  { id: 'data', label: '数据与清理', icon: Files },
+] as const
+type SettingsSection = (typeof settingsSections)[number]['id']
+const settingsSection = ref<SettingsSection>('general')
+const settingsContent = ref<HTMLElement | null>(null)
 const knowledgeDrawerOpen = ref(false)
 const imageStudioOpen = ref(false)
 const monitorDrawerOpen = ref(false)
@@ -332,7 +345,7 @@ const AUTO_IMAGE_PROVIDER_ID = 'auto'
 const imageModelId = ref(AUTO_IMAGE_PROVIDER_ID)
 const imageCanvas = ref<ImageCanvas>('square')
 const imageGenerating = ref(false)
-const imageProgress = ref(0)
+const imageProgress = ref<number>()
 const imageStatus = ref('')
 const generatedImageUrl = ref('')
 const generatedImageModel = ref('')
@@ -469,7 +482,6 @@ const selectedKnowledgeBaseId = ref('')
 const embeddingModelId = ref('')
 let chatController: AbortController | undefined
 let imageController: AbortController | undefined
-let imageProgressTimer: number | undefined
 let healthTimer: number | undefined
 let monitorTimer: number | undefined
 let persistenceTimer: number | undefined
@@ -626,8 +638,8 @@ const managedModelSections = computed(() => [
   },
   {
     key: 'image' as ManagedModelSectionKey,
-    title: t("图片生成与修改"),
-    description: t("负责生成图片、以图生图和修改已有图片"),
+    title: t("图片生成"),
+    description: t("根据文字描述生成图片"),
     models: imageGenerationModels.value,
   },
 ])
@@ -717,8 +729,8 @@ const capabilityOverview = computed(() => [
     key: 'knowledge' as CapabilityKey,
     title: t("资料查找"),
     status: t("可以使用"),
-    detail: embeddingModels.value.length
-      ? t("自动使用 {0}", [embeddingModels.value[0]?.name])
+    detail: embeddingModelId.value
+      ? t("自动使用 {0}", [embeddingModels.value.find(model => model.id === embeddingModelId.value)?.name ?? embeddingModelId.value])
       : t("当前使用普通文字查找，也可以正常工作"),
     ready: true,
   },
@@ -733,40 +745,30 @@ const capabilityOverview = computed(() => [
   },
 ])
 
-const imageCanvasOptions: Array<{
+interface ImageCanvasOption {
   id: ImageCanvas
   label: string
   detail: string
   width: number
   height: number
-}> = [
-  {
-    id: 'square',
-    label: '正方形',
-    detail: '1024 × 1024',
-    width: 1024,
-    height: 1024,
-  },
-  {
-    id: 'landscape',
-    label: '横图',
-    detail: '1152 × 768',
-    width: 1152,
-    height: 768,
-  },
-  {
-    id: 'portrait',
-    label: '竖图',
-    detail: '768 × 1152',
-    width: 768,
-    height: 1152,
-  },
-]
+}
 
+const selectedImagePreset = computed(() => {
+  const provider = selectedImageProvider.value
+  if (provider?.kind === 'local-runtime') {
+    return localImagePreset(imageRuntime.value.activeModelFile || provider.modelId)
+  }
+})
+const imageCanvasOptions = computed<ImageCanvasOption[]>(() => {
+  const { width, height } = selectedImagePreset.value?.landscape ?? { width: 1152, height: 768 }
+  return [
+    { id: 'square', label: '正方形', detail: '1024 × 1024', width: 1024, height: 1024 },
+    { id: 'landscape', label: '横图', detail: `${width} × ${height}`, width, height },
+    { id: 'portrait', label: '竖图', detail: `${height} × ${width}`, width: height, height: width },
+  ]
+})
 const selectedImageCanvas = computed(
-  () =>
-    imageCanvasOptions.find((option) => option.id === imageCanvas.value) ??
-    imageCanvasOptions[0],
+  () => imageCanvasOptions.value.find(option => option.id === imageCanvas.value) ?? imageCanvasOptions.value[0],
 )
 
 const imageGenerationTerms =
@@ -776,14 +778,20 @@ const imageExplanationTerms =
 
 function isImageGenerationRequest(input: string) {
   const text = input.trim()
-  return Boolean(text)
-    && !pendingImages.value.length
-    && !pendingAttachments.value.length
-    && !imageExplanationTerms.test(text)
-    && imageGenerationTerms.test(text)
+  const asksForNewPicture = /^(?:请\s*)?(?:给我|发我|来)(?:一|1)?(?:张|幅)[^。！？\n]{0,30}(?:图片|照片|插画|海报|图)(?:[。！？\s]|$)/i.test(text)
+  const refersToExistingContent = /(?:刚才|上一张|上面|按上次|这张|那张|同样|参考|根据|基于)/.test(text)
+  const explainsOrNegates = imageExplanationTerms.test(text) ||
+    /^(?:请\s*)?(?:如何|怎么|怎样|为什么|解释|介绍|分析|不要|不用|别|无需)/.test(text) ||
+    /(?:不要|无需|不用|别)(?:实际|真的|直接|帮我|去)?(?:生成|出|画|绘制|制作|创作)/.test(text)
+  return !pendingImages.value.length && !pendingAttachments.value.length &&
+    !refersToExistingContent && !explainsOrNegates && (imageGenerationTerms.test(text) || asksForNewPicture)
 }
 
-const composerImageIntent = computed(() => isImageGenerationRequest(senderText.value))
+const composerImageIntent = computed(() =>
+  activeConversationRecord.value?.messages.at(-1)?.clarificationFor === undefined &&
+  isImageGenerationRequest(senderText.value),
+)
+
 const composerIntentLabel = computed(() => selectedImageProvider.value
   ? t('将自动生成图片 · {0}', [selectedImageProvider.value.label])
   : t('识别为图片生成 · 尚未准备图片模型'))
@@ -810,12 +818,6 @@ const totalKnowledgeDocuments = computed(() =>
   ),
 )
 
-const totalKnowledgeChunks = computed(() =>
-  knowledgeBases.value.reduce(
-    (total, knowledgeBase) => total + knowledgeBase.chunks.length,
-    0,
-  ),
-)
 
 const knowledgePersistenceLabel = computed(() => {
   if (knowledgePersistenceState.value === 'loading') return t("正在读取资料")
@@ -1089,7 +1091,7 @@ const importDetection = computed(() => {
     }
     return {
       tone: 'success',
-      title: t("已识别为图片生成与修改模型"),
+      title: t("已识别为图片生成模型"),
       detail: t("共 {0} 个文件，将自动组合使用；与聊天模型重复的文件会直接复用，不会重复占用空间。", [selectedImageImportFiles.value.length]),
     }
   }
@@ -1816,40 +1818,34 @@ function switchView(view: ViewKey) {
     activeView.value = 'chat'
   }
 
-  if (view === 'settings') {
-    settingsDrawerOpen.value = true
-    activeView.value = 'chat'
-  }
-
   if (view === 'monitor') {
     void openMonitor()
     activeView.value = 'chat'
   }
 }
 
+function selectSettingsSection(section: SettingsSection) {
+  settingsSection.value = section
+  if (settingsContent.value) settingsContent.value.scrollTop = 0
+  if (section === 'image') void refreshImageRuntime()
+}
+
+function openSettings(section: SettingsSection = 'general') {
+  imageStudioOpen.value = false
+  modelDrawerOpen.value = false
+  knowledgeDrawerOpen.value = false
+  sidebarOpen.value = false
+  selectSettingsSection(section)
+  settingsDrawerOpen.value = true
+}
+
 function openCapability(key: CapabilityKey) {
-  if (key === 'image') {
-    openImageSettings()
+  if (key === 'image' || key === 'knowledge') {
+    selectSettingsSection(key)
     return
   }
   settingsDrawerOpen.value = false
-  if (key === 'knowledge') {
-    knowledgeDrawerOpen.value = true
-    return
-  }
-  if (!ollamaConnected.value) {
-    diagnosticsDrawerOpen.value = true
-    return
-  }
-  modelDrawerOpen.value = true
-}
-
-function openImageSettings() {
-  imageStudioOpen.value = false
-  modelDrawerOpen.value = false
-  settingsSection.value = 'image'
-  settingsDrawerOpen.value = true
-  void refreshImageRuntime()
+  switchView(ollamaConnected.value ? 'models' : 'diagnostics')
 }
 
 function createConversation() {
@@ -2522,13 +2518,6 @@ function openImageStudio() {
   void refreshImageRuntime()
 }
 
-function openUnifiedModelManagement() {
-  imageStudioOpen.value = false
-  settingsDrawerOpen.value = false
-  modelDrawerOpen.value = true
-  void Promise.all([refreshOllama(), refreshImageRuntime()])
-}
-
 function getImageGenerationError(error: unknown) {
   const message = getErrorMessage(error)
   if (
@@ -2608,28 +2597,17 @@ async function clearGeneratedImageHistory() {
 async function requestGeneratedImage(
   prompt: string,
   provider: ImageProviderOption,
-  canvas: (typeof imageCanvasOptions)[number],
+  canvas: ImageCanvasOption,
   signal: AbortSignal,
-  update: (progress: number, status: string) => void,
+  update: (progress: number | undefined, status: string) => void,
 ) {
   if (provider.kind === 'local-runtime') {
-    let currentProgress = 5
-    const runningStatus = '正在载入并绘制，第一次会稍慢'
-    update(currentProgress, runningStatus)
-    imageProgressTimer = window.setInterval(() => {
-      currentProgress = Math.min(
-        90,
-        currentProgress +
-          Math.max(1, Math.round((92 - currentProgress) / 12)),
-      )
-      update(currentProgress, runningStatus)
-    }, 800)
+    update(undefined, '正在载入并绘制，第一次会稍慢')
     return generateImageWithLocalRuntime(prompt, {
       signal,
       width: canvas.width,
       height: canvas.height,
-      steps: /z.?image/i.test(provider.modelId) ? 8 : 4,
-      cfgScale: 1,
+      preset: selectedImagePreset.value,
       model: provider.modelId,
     })
   }
@@ -2641,7 +2619,7 @@ async function requestGeneratedImage(
     onProgress: (completed, total) => {
       const progress = total
         ? Math.min(98, Math.max(3, Math.round((completed / total) * 100)))
-        : imageProgress.value
+        : undefined
       update(
         progress,
         total ? `正在绘制 · ${completed} / ${total}` : '正在绘制',
@@ -2683,7 +2661,7 @@ async function createImage() {
 
   imageController = new AbortController()
   imageGenerating.value = true
-  imageProgress.value = 2
+  imageProgress.value = undefined
   imageStatus.value = '正在准备图片模型'
 
   try {
@@ -2719,10 +2697,6 @@ async function createImage() {
     imageStatus.value = message
     ElMessage.error(message)
   } finally {
-    if (imageProgressTimer) {
-      window.clearInterval(imageProgressTimer)
-      imageProgressTimer = undefined
-    }
     imageGenerating.value = false
     imageController = undefined
   }
@@ -2731,7 +2705,8 @@ async function createImage() {
 function stopImageCreation() {
   if (!imageGenerating.value) return
   imageStatus.value = '正在停止'
-  imageController?.abort()
+  if (isGenerating.value) stopGeneration()
+  else imageController?.abort()
 }
 
 function downloadGeneratedImage() {
@@ -2751,7 +2726,7 @@ function downloadGeneratedImage() {
 function useImageComposer() {
   if (!selectedImageProvider.value) {
     ElMessage.warning(t("请先准备图片运行组件和模型文件"))
-    openImageSettings()
+    openSettings('image')
     return
   }
   if (pendingFileCount()) {
@@ -2805,6 +2780,9 @@ function appendImageIntentNotice(
     modelName: '图片任务路由',
     generationType: 'image',
     generationStatus: '需要准备',
+    generationError: '请先准备图片运行组件和模型文件',
+    imageDescription: prompt,
+    imageCanvas: selectedImageCanvas.value.id,
   })
   if (isFirstUserMessage && conversation.label === '新的离线对话') {
     conversation.label = `图片创作：${prompt}`.replace(/\s+/g, ' ').slice(0, 28)
@@ -2832,13 +2810,15 @@ async function createImageInConversation() {
   }
   const provider = selectedImageProvider.value
   if (!provider) {
-    appendImageIntentNotice(prompt, '请在模型管理中添加图片生成模型并确认运行组件可用。')
+    appendImageIntentNotice(
+      prompt,
+      '我识别到这是图片生成任务，但这台主机还没有准备图片生成模型和运行组件。请让管理员先在模型管理中添加图片模型。',
+    )
     return
   }
   const conversation = activeConversationRecord.value
   if (!conversation || imageGenerating.value || isGenerating.value) return
 
-  const canvas = selectedImageCanvas.value
   const isFirstUserMessage = conversation.messages.every(
     (message) => message.role !== 'user',
   )
@@ -2854,6 +2834,19 @@ async function createImageInConversation() {
   if (isFirstUserMessage && conversation.label === '新的离线对话') {
     conversation.label = `图片创作：${prompt}`.replace(/\s+/g, ' ').slice(0, 28)
   }
+  senderText.value = ''
+  pendingImages.value = []
+  pendingAttachments.value = []
+  void nextTick(resizeComposer)
+  await generateImageReply(conversation, prompt, provider, selectedImageCanvas.value)
+}
+
+async function generateImageReply(
+  conversation: ConversationRecord,
+  prompt: string,
+  provider: ImageProviderOption,
+  canvas: ImageCanvasOption,
+) {
   const assistantMessage = reactive<DemoMessage>({
     id: ++messageId,
     role: 'assistant',
@@ -2864,20 +2857,15 @@ async function createImageInConversation() {
     loading: true,
     modelName: provider.label,
     generationType: 'image',
-    generationProgress: 2,
+    startedAt: Date.now(),
     generationStatus: '已识别为图片生成 · 正在准备本地模型',
-    imagePrompt: prompt,
   })
-  conversation.messages = [...conversation.messages, assistantMessage]
+  conversation.messages.push(assistantMessage)
   conversation.updatedAt = Date.now()
-  senderText.value = ''
-  pendingImages.value = []
-  pendingAttachments.value = []
-  void nextTick(resizeComposer)
   isGenerating.value = true
   isStopping.value = false
   imageGenerating.value = true
-  imageProgress.value = 2
+  imageProgress.value = undefined
   imageStatus.value = assistantMessage.generationStatus ?? ''
   imageController = new AbortController()
   const controller = imageController
@@ -2885,34 +2873,7 @@ async function createImageInConversation() {
   scrollMessagesToBottom(true)
 
   try {
-    const result = await requestGeneratedImage(prompt, provider, canvas, controller.signal, (progress, status) => {
-      assistantMessage.generationProgress = progress
-      assistantMessage.generationStatus = status
-      imageProgress.value = progress
-      imageStatus.value = status
-      if (isMessageScrollerNearBottom()) scrollMessagesToBottom()
-    })
-    controller.signal.throwIfAborted()
-    assistantMessage.images = [{
-      id: `generated-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      name: `ShotAI-${Date.now()}.png`,
-      mimeType: 'image/png',
-      dataUrl: result.dataUrl,
-      width: canvas.width,
-      height: canvas.height,
-      size: dataUrlSize(result.dataUrl),
-    }]
-    assistantMessage.content = '图片已根据你的描述在本地生成。'
-    assistantMessage.generationProgress = 100
-    assistantMessage.generationStatus = '图片已生成'
-    generatedImageUrl.value = result.dataUrl
-    generatedImageModel.value = provider.label
-    await rememberGeneratedImage(
-      prompt,
-      provider.label,
-      imageCanvas.value,
-      result.dataUrl,
-    )
+    await renderConversationImage(assistantMessage, prompt, provider, canvas, controller.signal)
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
       assistantMessage.stopped = true
@@ -2921,14 +2882,11 @@ async function createImageInConversation() {
       return
     }
     const message = getImageGenerationError(error)
-    assistantMessage.content = `图片生成失败：${message}`
+    assistantMessage.content = t('本次处理未完成。输入和附件已保留，可以重试或修改要求。')
+    assistantMessage.generationError = message
     assistantMessage.generationStatus = '生成失败'
     ElMessage.error(message)
   } finally {
-    if (imageProgressTimer) {
-      window.clearInterval(imageProgressTimer)
-      imageProgressTimer = undefined
-    }
     assistantMessage.loading = false
     conversation.updatedAt = Date.now()
     if (imageController === controller) imageController = undefined
@@ -2937,6 +2895,51 @@ async function createImageInConversation() {
     isStopping.value = false
     scheduleWorkspaceSave()
     scrollMessagesToBottom()
+  }
+}
+
+async function renderConversationImage(
+  message: DemoMessage,
+  prompt: string,
+  provider: ImageProviderOption,
+  canvas: ImageCanvasOption,
+  signal: AbortSignal,
+) {
+  message.generationType = 'image'
+  message.modelId = undefined
+  message.modelName = provider.label
+  message.imageDescription = prompt
+  message.imageCanvas = canvas.id
+  imageGenerating.value = true
+  imageProgress.value = undefined
+  try {
+    const result = await requestGeneratedImage(prompt, provider, canvas, signal, (progress, status) => {
+      message.generationProgress = progress
+      message.generationStatus = status
+      imageProgress.value = progress
+      imageStatus.value = status
+      if (isMessageScrollerNearBottom()) scrollMessagesToBottom()
+    })
+    signal.throwIfAborted()
+    message.images = [{
+      id: `generated-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      name: `ShotAI-${Date.now()}.png`,
+      mimeType: 'image/png',
+      dataUrl: result.dataUrl,
+      width: canvas.width,
+      height: canvas.height,
+      size: dataUrlSize(result.dataUrl),
+    }]
+    message.content = '图片已根据你的描述在本地生成。'
+    message.generationProgress = 100
+    message.generationStatus = '图片已生成'
+    imageProgress.value = 100
+    imageStatus.value = '图片已生成'
+    generatedImageUrl.value = result.dataUrl
+    generatedImageModel.value = provider.label
+    await rememberGeneratedImage(prompt, provider.label, canvas.id, result.dataUrl)
+  } finally {
+    imageGenerating.value = false
   }
 }
 
@@ -3464,14 +3467,7 @@ async function generateAssistantResponse() {
   const model = models.find((item) => item.id === modelId) ?? emptyModel
   const supportsThinking = model.capabilities.includes('thinking')
   const supportsVision = model.capabilities.includes('vision')
-  const hasKnowledgeContext = activeKnowledgeBases.value.some(
-    (knowledgeBase) => knowledgeBase.chunks.length > 0,
-  )
-  const shouldShowReasoning = supportsThinking && showReasoning.value
   const reasoningMode = conversation.settings.reasoningMode || 'auto'
-  const thinkingPlaceholder = `正在使用 ${model.name} 在本地分析请求。${
-    hasKnowledgeContext ? '已找到相关资料。' : ''
-  }未调用任何云端服务。`
 
   const assistantMessage = reactive<DemoMessage>({
     id: ++messageId,
@@ -3479,11 +3475,6 @@ async function generateAssistantResponse() {
     placement: 'start',
     variant: 'borderless',
     content: '',
-    reasoning: hasKnowledgeContext
-      ? '正在查找相关资料。'
-      : shouldShowReasoning
-        ? thinkingPlaceholder
-        : undefined,
     time: nowTime(),
     loading: true,
     modelId: model.id,
@@ -3515,11 +3506,8 @@ async function generateAssistantResponse() {
         excerpt: result.chunk.content.slice(0, 220),
       }))
     }
-    assistantMessage.reasoning = shouldShowReasoning
-      ? thinkingPlaceholder
-      : ragResults.length
-        ? `已找到 ${ragResults.length} 段相关资料。`
-        : undefined
+    if (await executeConversationTask(conversation, assistantMessage, controller, ragResults)) return
+    controller.signal.throwIfAborted()
 
     const chatMessages = conversation.messages.filter(
       (message) => message.id !== assistantMessage.id && message.content,
@@ -3619,33 +3607,38 @@ async function generateAssistantResponse() {
       num_predict: reservedOutputTokens,
     }
 
-    if (await respondWithOfficeFile(conversation, assistantMessage, controller, ragResults)) return
-    controller.signal.throwIfAborted()
     const fileExecutionNote = '本次尚未执行文件生成或修改。可以分析资料、给出文本答复；不得声称文件已创建、已修改或可下载。'
     if (history[0]?.role === 'system') history[0].content += `\n${fileExecutionNote}`
     else history.unshift({ role: 'system', content: fileExecutionNote })
     assistantMessage.generationStatus = '等待本地模型响应'
     const fittedHistory = fitTaskHistory(history, promptTokenBudget)
+    let pendingText = ''
+    let contentFrame: number | undefined
+    const flushContent = () => {
+      if (contentFrame !== undefined) window.cancelAnimationFrame(contentFrame)
+      contentFrame = undefined
+      if (!pendingText) return
+      const shouldFollow = isMessageScrollerNearBottom()
+      assistantMessage.content += pendingText
+      pendingText = ''
+      assistantMessage.generationStatus = '正在输出回答'
+      assistantMessage.loading = false
+      if (shouldFollow) scrollMessagesToBottom()
+    }
     await chatWithOllama(modelId, fittedHistory, {
       signal: controller.signal,
       think: shouldThink(reasoningMode, supportsThinking, false),
       generation,
       onThinking(chunk) {
         if (controller.signal.aborted) return
-        assistantMessage.generationStatus = '正在思考'
-        assistantMessage.reasoning =
-          assistantMessage.reasoning === thinkingPlaceholder
-            ? chunk
-            : `${assistantMessage.reasoning ?? ''}${chunk}`
-        assistantMessage.loading = true
+        if (!assistantMessage.content) assistantMessage.generationStatus = '正在思考'
+        assistantMessage.reasoning = (assistantMessage.reasoning ?? '') + chunk
       },
       onContent(chunk) {
         if (controller.signal.aborted) return
-        assistantMessage.generationStatus = '正在输出回答'
-        const shouldFollow = isMessageScrollerNearBottom()
-        assistantMessage.content += chunk
-        assistantMessage.loading = false
-        if (shouldFollow) scrollMessagesToBottom()
+        pendingText += chunk
+        if (!assistantMessage.content) flushContent()
+        else if (contentFrame === undefined) contentFrame = window.requestAnimationFrame(flushContent)
       },
       onDone(result) {
         assistantMessage.truncated =
@@ -3657,7 +3650,7 @@ async function generateAssistantResponse() {
       onIncomplete() {
         assistantMessage.truncated = true
       },
-    })
+    }).finally(flushContent)
     if (!assistantMessage.content) assistantMessage.content = '模型未返回文本内容。'
   } catch (error) {
     if (controller.signal.aborted) {
@@ -3697,7 +3690,7 @@ async function generateAssistantResponse() {
   }
 }
 
-async function respondWithOfficeFile(
+async function executeConversationTask(
   conversation: ConversationRecord,
   assistantMessage: DemoMessage,
   controller: AbortController,
@@ -3708,6 +3701,13 @@ async function respondWithOfficeFile(
   )
   const latestUser = [...history].reverse().find((message) => message.role === 'user')
   if (!latestUser || latestUser.images?.length) return false
+  const previousMessage = history.at(-2)
+  const clarificationId = previousMessage?.role === 'assistant' ? previousMessage.clarificationFor : undefined
+  const pendingRequest = clarificationId === undefined
+    ? undefined : history.find(message => message.role === 'user' && message.id === clarificationId)
+  const clarification = pendingRequest && previousMessage
+    ? { request: pendingRequest.content, question: previousMessage.content } : undefined
+  if (!clarification && !latestUser.attachments?.length && /^(?:你好|您好|嗨|哈喽|hi|hello|hey)[！!。\s]*$/i.test(latestUser.content)) return false
   const standaloneKind = latestUser.attachments?.length || activeKnowledgeBases.value.length
     ? undefined : explicitStandaloneFileKind(latestUser.content)
   const localExcelPlan = standaloneKind === 'excel'
@@ -3752,8 +3752,11 @@ async function respondWithOfficeFile(
     try {
       controller.signal.throwIfAborted()
       await chatWithOllama(currentModelId.value, createOfficeRouteMessages(
-        history.map((message) => ({ role: message.role, content: message.content })), sources,
-        Math.max(800, Math.floor((routeContext - 2_048) / 2)),
+        history.map((message) => ({
+          role: message.role,
+          content: message.images?.length && message.imageDescription
+            ? `${message.content}\n这张生成图片的描述：${message.imageDescription}` : message.content,
+        })), sources, Math.max(800, Math.floor((routeContext - 2_048) / 2)), clarification,
       ), {
         signal: routeController.signal, think: false, format: officeRouteSchema, stage: 'routing',
         generation: { temperature: 0, top_p: 0.2, num_ctx: routeContext, num_predict: 512 },
@@ -3768,7 +3771,8 @@ async function respondWithOfficeFile(
     }
   }
   const modelRoute = parseOfficeRoute(routeText, sources)
-  const route: OfficeRoute = standaloneKind && (modelRoute.action !== 'create' || modelRoute.kind !== standaloneKind)
+  const route: OfficeRoute = standaloneKind && modelRoute.action !== 'clarify' &&
+    (modelRoute.action !== 'create' || modelRoute.kind !== standaloneKind)
     ? { action: 'create', kind: standaloneKind }
     : modelRoute
   assistantMessage.generationStatus = undefined
@@ -3776,8 +3780,29 @@ async function respondWithOfficeFile(
   assistantMessage.reasoning = undefined
   if (route.action === 'clarify') {
     assistantMessage.content = route.question
+    assistantMessage.clarificationFor = pendingRequest?.id ?? latestUser.id
     return true
   }
+  if (route.action === 'image') {
+    const provider = selectedImageProvider.value
+    const canvas = imageCanvasOptions.value.find(option => option.id === route.canvas) ?? selectedImageCanvas.value
+    if (!provider) {
+      assistantMessage.generationType = 'image'
+      assistantMessage.imageDescription = route.prompt
+      assistantMessage.imageCanvas = canvas.id
+      assistantMessage.generationError = '请先准备图片运行组件和模型文件'
+      assistantMessage.content = t('本次处理未完成。输入和附件已保留，可以重试或修改要求。')
+      assistantMessage.generationStatus = '生成失败'
+      return true
+    }
+    await renderConversationImage(assistantMessage, route.prompt, provider, canvas, controller.signal)
+    return true
+  }
+  const taskRequest = clarification
+    ? `本轮用户输入：${latestUser.content}
+上一轮针对「${clarification.request}」询问：「${clarification.question}」
+如果本轮在回答这条追问，合并条件后继续原任务。如果本轮提出新任务，执行新任务。`
+    : latestUser.content
   if (route.action === 'task') {
     const taskSources: TaskSource[] = sources.map(source => ({ id: source.id, name: source.name, text: source.content, truncated: source.truncated,
       load: async () => { const record = records.get(source.id); return record ? new File([record.blob], record.name, { type: record.mimeType }) : undefined },
@@ -3786,7 +3811,7 @@ async function respondWithOfficeFile(
     const { runOfficeAgent } = await import('./services/officeAgent')
     const result = await runOfficeAgent({ model: currentModelId.value, modelLimit: selectedModel.value.contextTokens,
       contextLength: conversation.settings.contextLength, capabilities: selectedModel.value.capabilities, reasoning: conversation.settings.reasoningMode || 'auto',
-      request: latestUser.content, history: history.map(message => ({ role: message.role, content: message.content })), sources: taskSources, signal: controller.signal,
+      request: taskRequest, history: history.map(message => ({ role: message.role, content: message.content })), sources: taskSources, signal: controller.signal,
       onStatus(status) { assistantMessage.generationStatus = status },
       onThinking(text) { if (showReasoning.value) assistantMessage.reasoning = (assistantMessage.reasoning || '') + text },
       onStep(step) { assistantMessage.taskSteps!.push(step) },
@@ -3820,28 +3845,47 @@ async function respondWithOfficeFile(
   const source = route.sourceId ? sources.find((item) => item.id === route.sourceId) : undefined
   const record = route.sourceId ? records.get(route.sourceId) : undefined
   const file = record ? new File([record.blob], record.name, { type: record.mimeType }) : undefined
-  const context = createOfficeContext(source ? [source, ...sources.filter((item) => item.id !== source.id)] : sources)
-  const instruction = [
-    '以下是对话上下文，仅用于理解用户要求和引用已提供的信息：',
-    ...history.slice(-8).map((message) => `${message.role === 'user' ? '用户' : '助手'}：${message.content.slice(-3_000)}`),
-    context,
-    createRagSystemMessage(ragResults),
-    `本次用户要求：${latestUser.content}`,
-  ].filter(Boolean).join('\n\n')
-  assistantMessage.generationStatus = '正在读取源文件'
-  const preview = route.action === 'edit' && file
-    ? route.kind === 'excel'
-      ? await previewExcelWorkbook(file)
-      : /\.(docx|pdf)$/i.test(file.name) && file.name.toLowerCase().endsWith(route.kind === 'word' ? '.docx' : '.pdf')
-        ? await previewDocumentSkillFile(file, route.kind)
-        : { fileName: file.name, text: source?.content ?? '', truncated: source?.truncated ?? false }
-    : undefined
-  if (route.action === 'edit' && route.kind !== 'excel' && preview?.truncated) {
-    throw new Error('原文超出当前文档修改范围，请拆分文件或指定需要处理的章节，避免遗漏原文')
+  // Use one runner context across the turn. Reserve room for the response
+  // and the schema text Ollama may need on its compatibility retry.
+  const outputTokens = Math.min(4_096, Math.floor(routeContext * .3))
+  const inputTokens = routeContext - outputTokens - 256
+  const format = officeFilePlanSchema(route.kind, route.action)
+  const schemaTokens = estimateTokens(JSON.stringify(format))
+  const planningSources = standaloneKind ? [] : source ? [source, ...sources.filter(item => item !== source)] : sources
+  const previousInput = standaloneKind ? [] : history.slice(-5, -1).reverse().map(message =>
+    `${message.role === 'user' ? '用户' : '助手'}：${message.content.slice(0, 400)}`)
+  const buildPlanPrompt = async (attempt: number, correction: string) => {
+    const instruction = `本次用户要求：${taskRequest}${correction ? `\n上一次计划未通过校验：${correction.slice(0, 140)}。请用简短、完整的 JSON 修正。` : ''}`
+    const base = route.kind === 'excel' ? createExcelSkillMessages(instruction) : createDocumentSkillMessages(route.kind, instruction)
+    const room = inputTokens - estimateTokens(base.system) - estimateTokens(base.user) - Math.min(650, schemaTokens) - 200
+    if (room < 100) throw new Error('当前上下文不足以容纳文件要求，请简化要求或提高对话上下文。')
+    const size = Math.floor(room * (attempt ? .42 : .68))
+    let preview: Awaited<ReturnType<typeof previewDocumentSkillFile>> | undefined
+    if (route.action === 'edit' && file) {
+      assistantMessage.generationStatus = '正在读取源文件'
+      if (route.kind === 'excel') {
+        const workbook = await previewExcelWorkbook(file, taskRequest, size)
+        preview = workbook
+      } else {
+        const documentSize = route.kind === 'pdf' ? Math.min(size, Math.floor(outputTokens * .7)) : size
+        preview = await previewDocumentSkillFile(file, route.kind, taskRequest, documentSize)
+      }
+    }
+    const available = Math.max(0, size - (preview?.text.length ?? 0))
+    const primarySources = route.action === 'edit' ? planningSources.filter(item => item !== source) : planningSources
+    const references = createOfficeContext(primarySources, Math.floor(available * .65))
+    const carried = [createRagSystemMessage(ragResults), ...previousInput]
+      .filter(Boolean).join('\n').slice(0, Math.floor(available * .3))
+    const prompt = route.kind === 'excel'
+      ? createExcelSkillMessages(instruction, preview)
+      : createDocumentSkillMessages(route.kind, instruction, preview)
+    const user = [prompt.user, references, carried].filter(Boolean).join('\n\n')
+    if (estimateTokens(prompt.system) + estimateTokens(user) + 128 > inputTokens) {
+      throw new Error('当前上下文不足以处理选中的资料，请缩小文件处理范围。')
+    }
+    return { system: prompt.system, user, preview }
   }
-  const prompt = route.kind === 'excel'
-    ? createExcelSkillMessages(instruction, preview)
-    : createDocumentSkillMessages(route.kind, instruction, preview)
+  let editScope: Awaited<ReturnType<typeof previewDocumentSkillFile>> | undefined
   let planText = localExcelPlan ? JSON.stringify(localExcelPlan) : ''
   let validationError = ''
   let planThink = shouldThink(conversation.settings.reasoningMode || 'auto', selectedModel.value.capabilities.includes('thinking'), false)
@@ -3852,33 +3896,46 @@ async function respondWithOfficeFile(
     assistantMessage.generationStatus = attempt ? '正在修正文件处理计划' : '正在规划文件内容'
     planText = ''
     let incomplete = false
-    await chatWithOllama(currentModelId.value, [
-      { role: 'system', content: prompt.system },
-      { role: 'user', content: prompt.user + (attempt ? `\n上一次计划未通过校验：${validationError}。请返回完整、有效的 JSON 计划。` : '') },
-    ], {
-      signal: controller.signal,
-      think: planThink,
-      stage: 'file-planning',
-      format: officeFilePlanSchema(route.kind, route.action),
-      onReasoningFallback() { planThink = false },
-      generation: {
-        temperature: 0.1, top_p: 0.2,
-        num_ctx: routeContext,
-        num_predict: 6_144,
-      },
-      onContent(chunk) { planText += chunk },
-      onDone(result) { incomplete = result.reason === 'length' },
-      onIncomplete() { incomplete = true },
-    })
     try {
-      if (incomplete) throw new Error('文件处理计划未完整返回，请缩小处理范围后重试。')
+      const prompt = await buildPlanPrompt(attempt, attempt ? validationError : '')
+      editScope = prompt.preview
+      await chatWithOllama(currentModelId.value, [
+        { role: 'system', content: prompt.system },
+        { role: 'user', content: prompt.user },
+      ], {
+        signal: controller.signal,
+        think: attempt ? false : planThink,
+        stage: 'file-planning',
+        format,
+        onReasoningFallback() { planThink = false },
+        generation: {
+          temperature: 0.1, top_p: 0.2,
+          num_ctx: routeContext,
+          num_predict: outputTokens,
+        },
+        onContent(chunk) { planText += chunk },
+        onDone(result) { incomplete = result.reason === 'length' },
+        onIncomplete() { incomplete = true },
+      })
+      if (incomplete) throw new Error('文件处理计划未完整返回。')
       if (route.kind === 'excel') parseExcelSkillPlan(planText, route.action)
       else {
         const documentPlan = parseDocumentSkillPlan(planText, route.action)
         if (canWriteProse) validateStandaloneDocumentBody(documentPlan, latestUser.content)
+        if (route.kind === 'word' && editScope?.truncated &&
+          documentPlan.replacements?.some(item => !editScope!.text.includes(item.find))) {
+          throw new Error('修改目标必须出自已定位的 Word 原文片段。')
+        }
       }
       break
     } catch (error) {
+      controller.signal.throwIfAborted()
+      if (error instanceof DocumentScopeRequired) {
+        assistantMessage.content = error.message
+        assistantMessage.clarificationFor = pendingRequest?.id ?? latestUser.id
+        return true
+      }
+      if (error instanceof OllamaApiError && !/(?:exceeds.*context|context.*(?:too long|limit)|failed to (?:parse|compile).*grammar|unexpected end of JSON)/i.test(error.message)) throw error
       if (attempt) {
         if (!canWriteProse) throw error
         assistantMessage.generationStatus = '正在撰写文档正文'
@@ -3940,7 +3997,7 @@ async function respondWithOfficeFile(
   const artifact: MessageArtifact = {
     id: `artifact-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     name: result.fileName, mimeType: result.mimeType, size: result.blob.size, kind: route.kind, checks,
-    warnings: route.kind === 'pdf' ? ['PDF 已检查页面结构；当前输出为图片页面，未进行文字层比对。', ...(route.action === 'edit' ? ['这是重排后的 PDF 副本，未保留原始版式。'] : [])] : undefined,
+    warnings: route.kind === 'pdf' ? ['PDF 使用图像排版，内附可供 ShotAI 重新读取的正文。', ...(route.action === 'edit' ? [editScope?.scope || '这是重排后的 PDF 副本，未保留原始版式。'] : [])] : undefined,
   }
   assistantMessage.generationStatus = '正在保存生成文件'
   const outputPreview = route.kind === 'excel'
@@ -3976,7 +4033,7 @@ async function handleSubmit() {
     ElMessage.warning(t("请输入问题或添加附件后再发送"))
     return
   }
-  if (!submittedImages.length && !submittedAttachments.length && isImageGenerationRequest(input)) {
+  if (composerImageIntent.value) {
     await createImageInConversation()
     return
   }
@@ -4567,43 +4624,6 @@ function isManagedModelSelected(
   return currentModelId.value === model.id
 }
 
-function managedModelActionLabel(
-  model: LocalModel,
-  section: ManagedModelSectionKey,
-) {
-  if (isManagedModelSelected(model, section)) return '使用中'
-  if (section === 'knowledge') return '用于资料'
-  if (section === 'image') return '用于创作'
-  return '用于对话'
-}
-
-function useManagedModel(
-  model: LocalModel,
-  section: ManagedModelSectionKey,
-) {
-  if (section === 'knowledge') {
-    embeddingModelId.value = model.id
-    ElMessage.success(t("资料查找将使用 {0}", [model.name]))
-    return
-  }
-  if (section === 'image') {
-    imageModelId.value = `ollama:${model.id}`
-    ElMessage.success(t("图片创作将使用 {0}", [model.name]))
-    return
-  }
-  currentModelId.value = model.id
-  ElMessage.success(t("当前对话将使用 {0}", [model.name]))
-}
-
-function useLocalImageRuntime() {
-  if (!imageRuntime.value.serviceOnline) {
-    ElMessage.warning(t("图片模型还没有成功载入，请先检查文件和运行状态"))
-    return
-  }
-  imageModelId.value = 'local-runtime'
-  ElMessage.success(t("图片创作将使用 {0}", [imageRuntime.value.modelLabel]))
-}
-
 async function removeModel(model: LocalModel) {
   try {
     await ElMessageBox.confirm(
@@ -4706,7 +4726,7 @@ async function continueResponse() {
 }
 
 async function regenerateLast() {
-  if (isGenerating.value || !ensureChatReady()) return
+  if (isGenerating.value) return
   const conversation = activeConversationRecord.value
   if (!conversation) return
   let assistantIndex = -1
@@ -4724,6 +4744,19 @@ async function regenerateLast() {
     return
   }
 
+  const previousAnswer = conversation.messages[assistantIndex]
+  if (previousAnswer.generationType === 'image' && previousAnswer.imageDescription) {
+    const provider = selectedImageProvider.value
+    if (!provider) {
+      ElMessage.warning(t('请先准备图片运行组件和模型文件'))
+      return
+    }
+    const canvas = imageCanvasOptions.value.find(option => option.id === previousAnswer.imageCanvas) ?? selectedImageCanvas.value
+    conversation.messages.splice(assistantIndex, 1)
+    await generateImageReply(conversation, previousAnswer.imageDescription, provider, canvas)
+    return
+  }
+  if (!ensureChatReady()) return
   conversation.messages.splice(assistantIndex, 1)
   conversation.updatedAt = Date.now()
   await generateAssistantResponse()
@@ -4742,7 +4775,6 @@ function applyDocumentTheme(enabled: boolean) {
 watch(darkMode, applyDocumentTheme, { immediate: true })
 
 watch(activeConversation, () => { attachmentFailures.value = [] })
-
 watch(() => pendingAttachments.value.map((attachment) => attachment.id), (current, previous) => {
   for (const id of previous) {
     if (current.includes(id)) continue
@@ -4816,7 +4848,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleGlobalKeydown)
   chatController?.abort()
   imageController?.abort()
-  if (imageProgressTimer) window.clearInterval(imageProgressTimer)
   if (healthTimer) window.clearInterval(healthTimer)
   if (monitorTimer) window.clearInterval(monitorTimer)
   if (messageScrollFrame) window.cancelAnimationFrame(messageScrollFrame)
@@ -4907,10 +4938,21 @@ onBeforeUnmount(() => {
               { key: 'rename', command: 'rename', label: t('重命名对话') },
               { key: 'delete', command: 'delete', label: t('删除对话') },
             ]"
-            show-built-in-menu-type="hover"
+            show-built-in-menu-type="always"
+            :menu-offset="6"
+            :style="{ width: '100%', padding: '8px 0' }"
             @change="handleConversationChange"
             @menu-command="handleConversationMenu"
-          />
+          >
+            <template #label="{ item }">
+              <span class="conversation-row-title" :title="item.label">{{ item.label }}</span>
+            </template>
+            <template #more-filled>
+              <button class="conversation-row-menu" type="button" :aria-label="t('更多操作')">
+                <el-icon aria-hidden="true"><MoreFilled /></el-icon>
+              </button>
+            </template>
+          </Conversations>
         </div>
 
         <div class="sidebar-footer">
@@ -4937,9 +4979,9 @@ onBeforeUnmount(() => {
           <button
             class="settings-entry"
             type="button"
-            :aria-label="t('侧边栏设置')"
+            :aria-label="t('打开设置')"
             :title="sidebarCollapsed ? t('设置') : undefined"
-            @click="switchView('settings')"
+            @click="openSettings()"
           >
             <el-icon><Setting /></el-icon>
             <span class="sidebar-button-label">{{ t("设置") }}</span>
@@ -5010,16 +5052,6 @@ onBeforeUnmount(() => {
                 <small class="model-choice-id">{{ model.fullName }}</small>
               </el-option>
             </el-select>
-            <el-tooltip :content="t('设置')" placement="bottom">
-              <el-button
-                class="icon-button"
-                circle
-                :aria-label="t('打开设置')"
-                @click="settingsDrawerOpen = true"
-              >
-                <el-icon><Setting /></el-icon>
-              </el-button>
-            </el-tooltip>
             <el-dropdown trigger="click" @command="handleConversationAction">
               <el-button class="icon-button" circle :aria-label="t('更多操作')">
                 <el-icon><MoreFilled /></el-icon>
@@ -5065,18 +5097,19 @@ onBeforeUnmount(() => {
                     <span class="image-generation-scan"></span>
                     <el-icon><MagicStick /></el-icon>
                   </div>
-                  <div class="inline-image-generation-copy">
+                  <div v-if="item.generationProgress !== undefined" class="inline-image-generation-copy">
                     <span>{{ t(item.generationStatus || '正在生成图片') }}</span>
-                    <strong>{{ item.generationProgress || 0 }}%</strong>
+                    <strong>{{ item.generationProgress }}%</strong>
                   </div>
-                  <div class="inline-image-progress" aria-hidden="true">
+                  <div v-if="item.generationProgress !== undefined" class="inline-image-progress" aria-hidden="true">
                     <span
                       :style="{
                         transform: `scaleX(${(item.generationProgress || 0) / 100})`,
                       }"
                     ></span>
                   </div>
-                  <small>{{ t("图片全程在运行 ShotAI 的电脑上生成") }}</small>
+                  <TaskStatus v-if="item.generationProgress === undefined" :status="item.generationStatus"
+                    :started-at="item.startedAt" :stopping="isStopping" @stop="stopGeneration" />
                 </div>
                 <TaskStatus v-else :status="item.generationStatus" :started-at="item.startedAt"
                   :stopping="isStopping" @stop="stopGeneration" />
@@ -5384,9 +5417,6 @@ onBeforeUnmount(() => {
               }}
             </p>
             <div class="empty-prompt-list">
-                      <el-dropdown-item command="image-history">
-                        <el-icon><Picture /></el-icon>{{ t("图片历史") }}
-                      </el-dropdown-item>
               <button
                 v-for="prompt in quickPrompts"
                 :key="prompt"
@@ -5585,6 +5615,9 @@ onBeforeUnmount(() => {
                         <el-icon><FolderOpened /></el-icon> {{ t("选择我的资料") }} </el-dropdown-item>
                       <el-dropdown-item command="image-generation">
                         <el-icon><MagicStick /></el-icon> {{ t("创作图片") }} </el-dropdown-item>
+                      <el-dropdown-item command="image-history">
+                        <el-icon><Picture /></el-icon>{{ t("图片历史") }}
+                      </el-dropdown-item>
                       <el-dropdown-item command="models" divided>
                         <el-icon><DataAnalysis /></el-icon> {{ t("管理 AI 模型") }} </el-dropdown-item>
                     </el-dropdown-menu>
@@ -5843,46 +5876,13 @@ onBeforeUnmount(() => {
                 </span>
               </div>
 
-              <details class="image-model-more">
-                <summary>{{ t("更多设置") }}</summary>
-                <div class="image-model-more-content">
-                  <label for="image-model">{{ t("图片模型") }}</label>
-                  <el-select
-                    id="image-model"
-                    v-model="imageModelId"
-                    :disabled="imageGenerating"
-                    :placeholder="t('自动选择')"
-                  >
-                    <el-option
-                      :label="t('自动选择（推荐）')"
-                      :value="AUTO_IMAGE_PROVIDER_ID"
-                    />
-                    <el-option
-                      v-for="provider in imageProviderOptions"
-                      :key="provider.id"
-                      :label="`${provider.label} · ${provider.detail}`"
-                      :value="provider.id"
-                    />
-                  </el-select>
-                  <small>{{ t("只有需要固定使用某个图片模型时才需要更改。") }}</small>
-
-                  <div class="image-model-management-shortcut">
-                    <span>
-                      <strong>{{ t("模型文件统一管理") }}</strong>
-                      <small>{{ t("添加、删除和检查图片模型请前往模型管理") }}</small>
-                    </span>
-                    <el-button @click="openUnifiedModelManagement"> {{ t("打开模型管理") }} </el-button>
-                  </div>
-                </div>
-              </details>
-
               <div v-if="imageStatus" class="image-generation-state">
                 <div>
                   <span>{{ t(imageStatus) }}</span>
-                  <strong v-if="imageGenerating">{{ imageProgress }}%</strong>
+                  <strong v-if="imageGenerating && imageProgress !== undefined">{{ imageProgress }}%</strong>
                 </div>
                 <el-progress
-                  v-if="imageGenerating"
+                  v-if="imageGenerating && imageProgress !== undefined"
                   :percentage="imageProgress"
                   :show-text="false"
                   :stroke-width="5"
@@ -5934,7 +5934,6 @@ onBeforeUnmount(() => {
                   <span>{{ t("本地记录") }}</span>
                   <strong>{{ t("最近生成的图片") }}</strong>
                 </div>
-                <el-button text size="small" @click="clearGeneratedImageHistory"> {{ t("清空记录") }} </el-button>
               </div>
               <div class="image-history-grid">
                 <article v-for="item in imageHistory" :key="item.id">
@@ -5969,7 +5968,7 @@ onBeforeUnmount(() => {
           <div class="drawer-heading">
             <div>
               <h2>{{ t("模型管理") }}</h2>
-              <p>{{ t("查看、添加和选择这台电脑上的 AI 模型") }}</p>
+              <p>{{ t("查看和管理这台电脑上的 AI 模型") }}</p>
             </div>
             <div class="drawer-actions">
               <el-button
@@ -5977,14 +5976,6 @@ onBeforeUnmount(() => {
                 @click="refreshOllama({ announce: true })"
               >
                 <el-icon><RefreshRight /></el-icon> {{ t("刷新") }} </el-button>
-              <el-button
-                v-if="systemInfo.canManage"
-                type="danger"
-                plain
-                :loading="allModelsRemoving"
-                :disabled="isGenerating"
-                @click="removeAllConversationModels"
-              > {{ t("完整清理对话模型") }} </el-button>
               <el-button
                 v-if="systemInfo.canManage"
                 type="primary"
@@ -6018,7 +6009,7 @@ onBeforeUnmount(() => {
               <strong>{{ ollamaRuntimeLabel }}</strong>
               <span v-if="systemInfo.ollama.isolated"> {{ t("模型只从") }} {{ systemInfo.ollama.modelDirectory }} {{ t("读取；即使系统中还有另一个 AI 服务，也不会混用它的模型。") }} </span>
               <span v-else> {{ t("当前模型由") }} {{ systemInfo.ollama.endpoint }} {{ t("提供，模型列表可能来自外部 AI 服务。") }} </span>
-              <span>{{ t("升级或重新安装会保留模型；如需全新状态，请使用上方“清空模型”。") }}</span>
+              <span>{{ t("升级或重新安装会保留模型。批量清理可在设置的「数据与清理」中进行。") }}</span>
             </div>
           </div>
 
@@ -6064,6 +6055,7 @@ onBeforeUnmount(() => {
                   <div class="model-specs">
                     <span>{{ imageRuntime.modelFiles.length }} {{ t("个组合文件") }}</span>
                     <span class="model-capability">{{ t("生成图片") }}</span>
+
                   </div>
                 </div>
                 <div class="model-actions">
@@ -6074,19 +6066,6 @@ onBeforeUnmount(() => {
                     ></span>
                     {{ imageRuntime.serviceOnline ? t("运行正常") : t("尚未载入") }}
                   </span>
-                  <el-button
-                    :disabled="
-                      selectedImageProvider?.id === 'local-runtime' ||
-                      !imageRuntime.serviceOnline
-                    "
-                    @click="useLocalImageRuntime"
-                  >
-                    {{
-                      selectedImageProvider?.id === 'local-runtime'
-                        ? t("使用中")
-                        : t("用于创作")
-                    }}
-                  </el-button>
                 </div>
               </article>
 
@@ -6167,17 +6146,6 @@ onBeforeUnmount(() => {
                     ></span>
                     {{ model.status === 'ready' ? t("实际已载入") : t("已安装 · 未加载") }}
                   </span>
-                  <el-button
-                    :disabled="isManagedModelSelected(model, section.key)"
-                    @click="useManagedModel(model, section.key)"
-                  >
-                    <el-icon
-                      v-if="isManagedModelSelected(model, section.key)"
-                    >
-                      <Check />
-                    </el-icon>
-                    {{ managedModelActionLabel(model, section.key) }}
-                  </el-button>
                   <el-button
                     v-if="systemInfo.canManage"
                     class="model-delete-button"
@@ -6318,72 +6286,6 @@ onBeforeUnmount(() => {
         </template>
 
         <div class="drawer-content knowledge-content">
-          <details class="knowledge-more-settings">
-            <summary>{{ t("资料查找设置") }}</summary>
-            <div class="knowledge-more-content">
-              <section class="knowledge-telemetry">
-                <div>
-                  <span>{{ t("资料夹") }}</span>
-                  <strong>{{ knowledgeBases.length }}</strong>
-                  <small>{{ t("用于分类整理") }}</small>
-                </div>
-                <div>
-                  <span>{{ t("文件") }}</span>
-                  <strong>{{ totalKnowledgeDocuments }}</strong>
-                  <small>{{ t("已经添加") }}</small>
-                </div>
-                <div>
-                  <span>{{ t("内容") }}</span>
-                  <strong>{{ totalKnowledgeChunks }}</strong>
-                  <small>{{ t("已经整理") }}</small>
-                </div>
-                <div>
-                  <span>{{ t("当前使用") }}</span>
-                  <strong>{{ activeKnowledgeBases.length }}</strong>
-                  <small>{{ t("用于本次对话") }}</small>
-                </div>
-              </section>
-
-              <section class="embedding-panel">
-                <div>
-                  <span class="panel-code">{{ t("查找方式") }}</span>
-                  <h3>{{ t("资料查找助手") }}</h3>
-                  <p> {{ t("安装后查找资料会更准确；没有安装时仍然可以使用普通文字查找。") }} </p>
-                </div>
-                <div class="embedding-actions">
-                  <el-select
-                    v-model="embeddingModelId"
-                    :aria-label="t('选择资料查找助手')"
-                    :placeholder="t('尚未安装资料查找助手')"
-                    clearable
-                    :disabled="knowledgeImporting"
-                  >
-                    <el-option
-                      v-for="model in embeddingModels"
-                      :key="model.id"
-                      :label="model.name"
-                      :value="model.id"
-                    />
-                  </el-select>
-                  <el-button
-                    :disabled="
-                      !embeddingModelId ||
-                      !selectedKnowledgeBase?.chunks.length ||
-                      knowledgeImporting
-                    "
-                    :loading="knowledgeImporting"
-                    @click="rebuildKnowledgeIndex"
-                  >
-                    <el-icon><RefreshRight /></el-icon> {{ t("重新整理当前资料") }} </el-button>
-                </div>
-                <div
-                  v-if="embeddingModels.length === 0"
-                  class="knowledge-inline-warning"
-                > {{ t("尚未安装资料查找助手。你仍然可以添加资料，并使用普通文字查找。") }} </div>
-              </section>
-            </div>
-          </details>
-
           <div class="knowledge-layout">
             <aside class="knowledge-base-panel">
               <div class="knowledge-panel-heading">
@@ -6458,6 +6360,15 @@ onBeforeUnmount(() => {
                   </el-button>
                 </div>
               </div>
+
+              <el-button
+                v-if="embeddingModelId && selectedKnowledgeBase.chunks.length"
+                class="knowledge-rebuild-button"
+                :loading="knowledgeImporting"
+                @click="rebuildKnowledgeIndex"
+              >
+                <el-icon><RefreshRight /></el-icon>{{ t("重新整理当前资料") }}
+              </el-button>
 
               <el-upload
                 class="knowledge-uploader"
@@ -6640,7 +6551,7 @@ onBeforeUnmount(() => {
           <div class="drawer-heading">
             <div>
               <h2>{{ t("设置") }}</h2>
-              <p>{{ t("管理模型、资料、运行状态和回答方式") }}</p>
+              <p>{{ t("管理外观、当前对话和本地运行偏好") }}</p>
             </div>
             <el-tag
               :type="persistenceState === 'error' ? 'danger' : 'success'"
@@ -6653,306 +6564,362 @@ onBeforeUnmount(() => {
 
         <div class="settings-workspace">
           <nav class="settings-navigation" :aria-label="t('设置')">
-            <button type="button" :aria-pressed="settingsSection === 'general'" @click="settingsSection = 'general'">
-              <el-icon><Setting /></el-icon>{{ t('常规设置') }}
-            </button>
-            <button type="button" :aria-pressed="settingsSection === 'image'" @click="openImageSettings">
-              <el-icon><Picture /></el-icon>{{ t('图片能力') }}
+            <button
+              v-for="section in settingsSections"
+              :id="`settings-nav-${section.id}`"
+              :key="section.id"
+              type="button"
+              :aria-controls="`settings-panel-${section.id}`"
+              :aria-pressed="settingsSection === section.id"
+              @click="selectSettingsSection(section.id)"
+            >
+              <el-icon aria-hidden="true"><component :is="section.icon" /></el-icon>{{ t(section.label) }}
             </button>
           </nav>
-          <ImageCapabilitySettings v-show="settingsSection === 'image'"
-            :runtime="imageRuntime" :can-manage="systemInfo.canManage" :refreshing="imageRuntimeChecking"
-            @refresh="refreshImageRuntime"
-            @diagnostics="settingsDrawerOpen = false; diagnosticsDrawerOpen = true"
-          />
-        <div
-          v-if="activeConversationRecord"
-          v-show="settingsSection === 'general'"
-          class="drawer-content settings-content"
-        >
-          <section class="settings-section">
-            <div class="settings-section-heading">
-              <div>
-                <span>{{ t("使用准备") }}</span>
-                <h3>{{ t("AI 能力") }}</h3>
-              </div>
-              <small>{{ t("系统会自动选择") }}</small>
-            </div>
 
-            <div class="capability-overview">
-              <button
-                v-for="capability in capabilityOverview"
-                :key="capability.key"
-                type="button"
-                @click="openCapability(capability.key)"
-              >
-                <span class="capability-icon">
-                  <el-icon>
-                    <DataAnalysis v-if="capability.key === 'chat'" />
-                    <Picture v-else-if="capability.key === 'vision'" />
-                    <Files v-else-if="capability.key === 'knowledge'" />
-                    <MagicStick v-else />
-                  </el-icon>
-                </span>
-                <span class="capability-copy">
+          <div ref="settingsContent" class="drawer-content settings-content">
+            <section
+              v-show="settingsSection === 'general'"
+              id="settings-panel-general"
+              aria-labelledby="settings-nav-general"
+            >
+              <h3 class="settings-page-heading">{{ t("常规设置") }}</h3>
+              <LanguageSetting />
+              <div class="theme-setting-row">
+                <div>
+                  <el-icon><Moon v-if="darkMode" /><Sunny v-else /></el-icon>
                   <span>
-                    <strong>{{ capability.title }}</strong>
-                    <em :class="{ 'needs-setup': !capability.ready }">
-                      {{ capability.status }}
-                    </em>
+                    <strong>{{ t("深色主题") }}</strong>
+                    <small>{{ t("切换工作台的明暗外观") }}</small>
                   </span>
-                  <small>{{ capability.detail }}</small>
-                </span>
-                <el-icon><ArrowRight /></el-icon>
-              </button>
-            </div>
-
-            <LanguageSetting />
-            <RuntimeSettings v-if="systemInfo.canManage" />
-
-            <div class="theme-setting-row">
-              <div>
-                <el-icon><Moon v-if="darkMode" /><Sunny v-else /></el-icon>
-                <span>
-                  <strong>{{ t("深色主题") }}</strong>
-                  <small>{{ t("切换工作台的明暗外观") }}</small>
-                </span>
-              </div>
-              <el-switch
-                v-model="darkMode"
-                :aria-label="t('切换深色主题')"
-              />
-            </div>
-
-            <div class="version-setting-row">
-              <span>ShotAI {{ systemInfo.version }}</span>
-              <small>
-                {{ systemInfo.canManage ? t("主机管理模式") : t("内网使用模式") }}
-              </small>
-              <small v-if="systemInfo.buildId" :title="systemInfo.buildId">{{ t("构建编号") }} · {{ systemInfo.buildId }}</small>
-            </div>
-          </section>
-
-          <section class="settings-section">
-            <div class="settings-section-heading">
-              <div>
-                <span>{{ t("当前对话") }}</span>
-                <h3>{{ t("对话设置") }}</h3>
-              </div>
-              <small>{{ t("仅影响当前对话") }}</small>
-            </div>
-
-            <el-form label-position="top">
-              <el-form-item :label="t('对话名称')">
-                <el-input
-                  v-model="activeConversationRecord.label"
-                  maxlength="60"
-                  show-word-limit
+                </div>
+                <el-switch
+                  v-model="darkMode"
+                  :aria-label="t('切换深色主题')"
                 />
-              </el-form-item>
-              <el-form-item :label="t('当前使用的 AI')">
+              </div>
+
+              <div class="parameter-list">
+                <div class="parameter-row parameter-switch-row">
+                  <div class="parameter-copy">
+                    <strong>{{ t("显示回答思路") }}</strong>
+                    <span>
+                      {{ t("在支持的模型中显示思路，适用于所有对话") }}
+                    </span>
+                  </div>
+                  <el-switch
+                    v-model="showReasoning"
+                    :aria-label="t('显示回答思路')"
+                  />
+                </div>
+              </div>
+
+              <div class="version-setting-row">
+                <span>ShotAI {{ systemInfo.version }}</span>
+                <small>
+                  {{ systemInfo.canManage ? t("主机管理模式") : t("内网使用模式") }}
+                </small>
+                <small v-if="systemInfo.buildId" :title="systemInfo.buildId">{{ t("构建编号") }} · {{ systemInfo.buildId }}</small>
+              </div>
+            </section>
+
+            <section
+              v-if="activeConversationRecord"
+              v-show="settingsSection === 'conversation'"
+              id="settings-panel-conversation"
+              aria-labelledby="settings-nav-conversation"
+            >
+              <h3 class="settings-page-heading">{{ t("当前对话") }}</h3>
+              <p class="settings-page-context">{{ activeConversationTitle }} · {{ t("仅影响当前对话") }}</p>
+
+              <el-form label-position="top">
+                <el-form-item :label="t('回答要求')">
+                  <el-input
+                    v-model="activeConversationRecord.systemPrompt"
+                    type="textarea"
+                    :rows="6"
+                    maxlength="2000"
+                    show-word-limit
+                    :placeholder="t('例如：请用简洁、正式的中文回答')"
+                  />
+                  <div class="field-help"> {{ t("这里的要求会用于当前对话，并且只保存在这台电脑上。") }} </div>
+                </el-form-item>
+              </el-form>
+
+              <div class="parameter-list">
+                <div class="parameter-row parameter-select-row">
+                  <div class="parameter-copy">
+                    <strong>{{ t('模型推理') }}</strong>
+                    <span>{{ selectedModel.capabilities.includes('thinking')
+                      ? t('自动模式在复杂分析时推理，普通问答和单文件操作直接处理')
+                      : t('当前模型不支持切换推理模式') }}</span>
+                  </div>
+                  <el-select
+                    v-model="activeConversationRecord.settings.reasoningMode"
+                    popper-class="settings-select-popover"
+                    :disabled="!selectedModel.capabilities.includes('thinking')"
+                    :aria-label="t('模型推理')"
+                  >
+                    <el-option :label="t('自动选择')" value="auto" />
+                    <el-option :label="t('开启推理')" value="on" />
+                    <el-option :label="t('关闭推理')" value="off" />
+                  </el-select>
+                </div>
+                <div class="parameter-row">
+                  <div class="parameter-copy">
+                    <strong>{{ t("回答变化程度") }}</strong>
+                    <span>{{ t("越低越稳定，越高越有变化；部分模型会自行限制随机性") }}</span>
+                  </div>
+                  <SettingsRange
+                    v-model="activeConversationRecord.settings.temperature"
+                    :min="0"
+                    :max="2"
+                    :step="0.1"
+                    :precision="1"
+                    :label="t('回答变化程度')"
+                  />
+                </div>
+                <div class="parameter-row">
+                  <div class="parameter-copy">
+                    <strong>{{ t("用词丰富程度") }}</strong>
+                    <span>{{ t("越低越直接，越高越丰富") }}</span>
+                  </div>
+                  <SettingsRange
+                    v-model="activeConversationRecord.settings.topP"
+                    :min="0.1"
+                    :max="1"
+                    :step="0.05"
+                    :precision="2"
+                    :label="t('用词丰富程度')"
+                  />
+                </div>
+                <div class="parameter-row parameter-select-row">
+                  <div class="parameter-copy">
+                    <strong>{{ t("可以记住的内容") }}</strong>
+                    <span>{{ t("越长会占用更多电脑内存") }}</span>
+                  </div>
+                  <el-select
+                    v-model="activeConversationRecord.settings.contextLength"
+                    popper-class="settings-select-popover"
+                    :aria-label="t('可以记住的内容')"
+                  >
+                    <el-option
+                      v-for="option in [
+                        { label: t('按任务自动分配'), value: 0 },
+                        { label: t('较短'), value: 2048 },
+                        { label: t('标准'), value: 4096 },
+                        { label: t('较长'), value: 8192 },
+                        { label: t('很长'), value: 16384 },
+                        { label: t('最长'), value: 32768 },
+                      ]"
+                      :key="option.value"
+                      :label="t(option.label)"
+                      :value="option.value"
+                    />
+                  </el-select>
+                </div>
+                <div class="parameter-row parameter-select-row">
+                  <div class="parameter-copy">
+                    <strong>{{ t("回答长度") }}</strong>
+                    <span>{{ t("控制每次回答最多可以写多长") }}</span>
+                  </div>
+                  <el-select
+                    v-model="activeConversationRecord.settings.maxOutput"
+                    popper-class="settings-select-popover"
+                    :aria-label="t('回答长度')"
+                  >
+                    <el-option
+                      v-for="option in [
+                        { label: t('简短'), value: 256 },
+                        { label: t('适中'), value: 512 },
+                        { label: t('详细'), value: 1024 },
+                        { label: t('很长'), value: 2048 },
+                        { label: t('最长'), value: 4096 },
+                      ]"
+                      :key="option.value"
+                      :label="t(option.label)"
+                      :value="option.value"
+                    />
+                  </el-select>
+                </div>
+              </div>
+              <el-button class="settings-reset-conversation" plain @click="resetConversationSettings">
+                {{ t("恢复默认设置") }}
+              </el-button>
+            </section>
+
+            <section
+              v-show="settingsSection === 'runtime'"
+              id="settings-panel-runtime"
+              aria-labelledby="settings-nav-runtime"
+            >
+              <h3 class="settings-page-heading">{{ t("模型与运行") }}</h3>
+              <div class="capability-overview">
+                <button
+                  v-for="capability in capabilityOverview"
+                  :key="capability.key"
+                  type="button"
+                  @click="openCapability(capability.key)"
+                >
+                  <span class="capability-icon">
+                    <el-icon>
+                      <DataAnalysis v-if="capability.key === 'chat'" />
+                      <Picture v-else-if="capability.key === 'vision'" />
+                      <Files v-else-if="capability.key === 'knowledge'" />
+                      <MagicStick v-else />
+                    </el-icon>
+                  </span>
+                  <span class="capability-copy">
+                    <span>
+                      <strong>{{ capability.title }}</strong>
+                      <em :class="{ 'needs-setup': !capability.ready }">
+                        {{ capability.status }}
+                      </em>
+                    </span>
+                    <small>{{ capability.detail }}</small>
+                  </span>
+                  <el-icon><ArrowRight /></el-icon>
+                </button>
+              </div>
+
+              <RuntimeSettings v-if="systemInfo.canManage" />
+              <p v-else class="settings-page-context">{{ t("模型由主机统一管理") }}</p>
+            </section>
+
+            <section
+              v-show="settingsSection === 'image'"
+              id="settings-panel-image"
+              aria-labelledby="settings-nav-image"
+            >
+              <h3 class="settings-page-heading">{{ t("图片能力") }}</h3>
+              <ImageCapabilitySettings
+                :runtime="imageRuntime"
+                :can-manage="systemInfo.canManage"
+                :refreshing="imageRuntimeChecking"
+                @refresh="refreshImageRuntime"
+                @diagnostics="settingsDrawerOpen = false; switchView('diagnostics')"
+              >
+                <div class="settings-choice">
+                  <strong>{{ t("图片模型") }}</strong>
+                  <el-select
+                    :aria-label="t('图片模型')"
+                    v-model="imageModelId"
+                    popper-class="settings-select-popover"
+                    :disabled="imageGenerating"
+                    :placeholder="t('自动选择')"
+                  >
+                    <el-option
+                      :label="t('自动选择（推荐）')"
+                      :value="AUTO_IMAGE_PROVIDER_ID"
+                    />
+                    <el-option
+                      v-for="provider in imageProviderOptions"
+                      :key="provider.id"
+                      :label="`${provider.label} · ${provider.detail}`"
+                      :value="provider.id"
+                    />
+                  </el-select>
+                  <small>{{ t("只有需要固定使用某个图片模型时才需要更改。") }}</small>
+                </div>
+              </ImageCapabilitySettings>
+            </section>
+
+            <section
+              v-show="settingsSection === 'knowledge'"
+              id="settings-panel-knowledge"
+              aria-labelledby="settings-nav-knowledge"
+            >
+              <h3 class="settings-page-heading">{{ t("资料检索") }}</h3>
+              <div class="settings-choice">
+                <strong>{{ t("资料查找助手") }}</strong>
                 <el-select
-                  v-model="currentModelId"
-                  :placeholder="t('请选择模型')"
-                  :disabled="models.length === 0 || isGenerating"
+                  v-model="embeddingModelId"
+                  popper-class="settings-select-popover"
+                  :aria-label="t('选择资料查找助手')"
+                  :placeholder="t('尚未安装资料查找助手')"
+                  clearable
+                  :disabled="knowledgeImporting"
                 >
                   <el-option
-                    v-for="model in models"
+                    v-for="model in embeddingModels"
                     :key="model.id"
                     :label="model.name"
                     :value="model.id"
                   />
                 </el-select>
-                <div class="field-help"> {{ t("每个对话可以使用不同的模型。") }} </div>
-              </el-form-item>
-              <el-form-item :label="t('回答要求')">
-                <el-input
-                  v-model="activeConversationRecord.systemPrompt"
-                  type="textarea"
-                  :rows="6"
-                  maxlength="2000"
-                  show-word-limit
-                  :placeholder="t('例如：请用简洁、正式的中文回答')"
-                />
-                <div class="field-help"> {{ t("这里的要求会用于当前对话，并且只保存在这台电脑上。") }} </div>
-              </el-form-item>
-            </el-form>
-          </section>
+                <small>{{ t("安装后查找资料会更准确；没有安装时仍然可以使用普通文字查找。") }}</small>
+              </div>
+            </section>
 
-          <section class="settings-section">
-            <div class="settings-section-heading">
-              <div>
-                <span>{{ t("回答方式") }}</span>
-                <h3>{{ t("回答偏好") }}</h3>
-              </div>
-              <small>{{ t("仅影响当前对话") }}</small>
-            </div>
+            <section
+              v-show="settingsSection === 'data'"
+              id="settings-panel-data"
+              aria-labelledby="settings-nav-data"
+            >
+              <h3 class="settings-page-heading">{{ t("数据与清理") }}</h3>
+              <section class="settings-section local-data-card">
+                <div>
+                  <el-icon><Lock /></el-icon>
+                  <div>
+                    <strong>{{ t("自动保存在这台电脑") }}</strong>
+                    <span>{{ t("对话和设置不会发送到其他地方。") }}</span>
+                  </div>
+                </div>
+                <span class="local-data-state">
+                  <span
+                    class="status-dot"
+                    :class="{ muted: persistenceState !== 'saved' }"
+                  ></span>
+                  {{ persistenceLabel }}
+                </span>
+              </section>
 
-            <div class="parameter-list">
-              <div class="parameter-row parameter-switch-row">
-                <div>
-                  <strong>{{ t("显示回答思路") }}</strong>
-                  <span>
-                    {{ selectedModel.capabilities.includes('thinking')
-                      ? t("仅控制思路显示，不改变模型是否进行推理")
-                      : t("当前模型不支持思考输出，这个开关不会改变回答") }}
-                  </span>
+              <section class="settings-section data-cleanup-section">
+                <div class="settings-section-heading">
+                  <div>
+                    <span>{{ t("本机数据") }}</span>
+                    <h3>{{ t("清理与刷新") }}</h3>
+                  </div>
+                  <small>{{ t("按需操作") }}</small>
                 </div>
-                <el-switch
-                  v-model="showReasoning"
-                  :disabled="!selectedModel.capabilities.includes('thinking')"
-                  :aria-label="t('显示回答思路')"
-                />
-              </div>
-              <div class="parameter-row parameter-select-row">
-                <div><strong>{{ t('模型推理') }}</strong><span>{{ t('自动模式在复杂分析时推理，普通问答和单文件操作直接处理') }}</span></div>
-                <el-select v-model="activeConversationRecord.settings.reasoningMode" :disabled="!selectedModel.capabilities.includes('thinking')" :aria-label="t('模型推理')">
-                  <el-option :label="t('自动选择')" value="auto" />
-                  <el-option :label="t('开启推理')" value="on" />
-                  <el-option :label="t('关闭推理')" value="off" />
-                </el-select>
-              </div>
-              <div class="parameter-row">
-                <div>
-                  <strong>{{ t("回答变化程度") }}</strong>
-                  <span>{{ t("越低越稳定，越高越有变化；部分模型会自行限制随机性") }}</span>
+                <div class="cleanup-list">
+                  <div>
+                    <span><strong>{{ t("刷新网页文件") }}</strong><small>{{ t("页面异常或更新后仍显示旧内容时使用") }}</small></span>
+                    <el-button @click="refreshBrowserFiles">{{ t("立即刷新") }}</el-button>
+                  </div>
+                  <div v-if="systemInfo.canManage">
+                    <span><strong>{{ t("模型临时文件") }}</strong><small>{{ t("清理中断上传和已不再使用的数据，不删除已安装模型") }}</small></span>
+                    <el-button
+                      :loading="modelCacheCleaning"
+                      @click="clearModelCacheFiles"
+                    > {{ t("清理临时文件") }} </el-button>
+                  </div>
+                  <div v-if="systemInfo.canManage">
+                    <span><strong>{{ t("完整清理对话与检索模型") }}</strong><small>{{ t("删除已导入模型、卸载内存并清理无引用权重；保留会话、资料与独立图片模型") }}</small></span>
+                    <el-button type="danger" plain :loading="allModelsRemoving" :disabled="isGenerating || modelCacheCleaning" @click="removeAllConversationModels">{{ t("完整清理模型") }}</el-button>
+                  </div>
+                  <div>
+                    <span><strong>{{ t("全部对话") }}</strong><small>{{ conversations.length }} {{ t("条本地记录") }}</small></span>
+                    <el-button type="danger" plain @click="clearSavedConversations">{{ t("清空") }}</el-button>
+                  </div>
+                  <div>
+                    <span><strong>{{ t("全部资料") }}</strong><small>{{ totalKnowledgeDocuments }} {{ t("个文件") }}</small></span>
+                    <el-button type="danger" plain @click="clearSavedKnowledge">{{ t("清空") }}</el-button>
+                  </div>
+                  <div>
+                    <span><strong>{{ t("生成图片记录") }}</strong><small>{{ imageHistory.length }} {{ t("张本地图片") }}</small></span>
+                    <el-button
+                      type="danger"
+                      plain
+                      :disabled="imageHistory.length === 0"
+                      @click="clearGeneratedImageHistory"
+                    > {{ t("清空") }} </el-button>
+                  </div>
                 </div>
-                <el-slider
-                  v-model="activeConversationRecord.settings.temperature"
-                  :min="0"
-                  :max="2"
-                  :step="0.1"
-                  show-input
-                  :aria-label="t('回答变化程度')"
-                />
-              </div>
-              <div class="parameter-row">
-                <div>
-                  <strong>{{ t("用词丰富程度") }}</strong>
-                  <span>{{ t("越低越直接，越高越丰富") }}</span>
-                </div>
-                <el-slider
-                  v-model="activeConversationRecord.settings.topP"
-                  :min="0.1"
-                  :max="1"
-                  :step="0.05"
-                  show-input
-                  :aria-label="t('用词丰富程度')"
-                />
-              </div>
-              <div class="parameter-row parameter-select-row">
-                <div>
-                  <strong>{{ t("可以记住的内容") }}</strong>
-                  <span>{{ t("越长会占用更多电脑内存") }}</span>
-                </div>
-                <el-select
-                  v-model="activeConversationRecord.settings.contextLength"
-                  :aria-label="t('可以记住的内容')"
-                >
-                  <el-option
-                    v-for="option in [
-                      { label: t('按任务自动分配'), value: 0 },
-                      { label: t('较短'), value: 2048 },
-                      { label: t('标准'), value: 4096 },
-                      { label: t('较长'), value: 8192 },
-                      { label: t('很长'), value: 16384 },
-                      { label: t('最长'), value: 32768 },
-                    ]"
-                    :key="option.value"
-                    :label="t(option.label)"
-                    :value="option.value"
-                  />
-                </el-select>
-              </div>
-              <div class="parameter-row parameter-select-row">
-                <div>
-                  <strong>{{ t("回答长度") }}</strong>
-                  <span>{{ t("控制每次回答最多可以写多长") }}</span>
-                </div>
-                <el-select
-                  v-model="activeConversationRecord.settings.maxOutput"
-                  :aria-label="t('回答长度')"
-                >
-                  <el-option
-                    v-for="option in [
-                      { label: t('简短'), value: 256 },
-                      { label: t('适中'), value: 512 },
-                      { label: t('详细'), value: 1024 },
-                      { label: t('很长'), value: 2048 },
-                      { label: t('最长'), value: 4096 },
-                    ]"
-                    :key="option.value"
-                    :label="t(option.label)"
-                    :value="option.value"
-                  />
-                </el-select>
-              </div>
-            </div>
-          </section>
+              </section>
 
-          <section class="settings-section local-data-card">
-            <div>
-              <el-icon><Lock /></el-icon>
-              <div>
-                <strong>{{ t("自动保存在这台电脑") }}</strong>
-                <span>{{ t("对话和设置不会发送到其他地方。") }}</span>
-              </div>
-            </div>
-            <span class="local-data-state">
-              <span
-                class="status-dot"
-                :class="{ muted: persistenceState !== 'saved' }"
-              ></span>
-              {{ persistenceLabel }}
-            </span>
-          </section>
-
-          <section class="settings-section data-cleanup-section">
-            <div class="settings-section-heading">
-              <div>
-                <span>{{ t("本机数据") }}</span>
-                <h3>{{ t("清理与刷新") }}</h3>
-              </div>
-              <small>{{ t("按需操作") }}</small>
-            </div>
-            <div class="cleanup-list">
-              <div>
-                <span><strong>{{ t("刷新网页文件") }}</strong><small>{{ t("页面异常或更新后仍显示旧内容时使用") }}</small></span>
-                <el-button @click="refreshBrowserFiles">{{ t("立即刷新") }}</el-button>
-              </div>
-              <div v-if="systemInfo.canManage">
-                <span><strong>{{ t("模型临时文件") }}</strong><small>{{ t("清理中断上传和已不再使用的数据，不删除已安装模型") }}</small></span>
-                <el-button
-                  :loading="modelCacheCleaning"
-                  @click="clearModelCacheFiles"
-                > {{ t("清理临时文件") }} </el-button>
-              </div>
-              <div v-if="systemInfo.canManage">
-                <span><strong>{{ t("完整清理对话与检索模型") }}</strong><small>{{ t("删除已导入模型、卸载内存并清理无引用权重；保留会话、资料与独立图片模型") }}</small></span>
-                <el-button type="danger" plain :loading="allModelsRemoving" :disabled="isGenerating || modelCacheCleaning" @click="removeAllConversationModels">{{ t("完整清理模型") }}</el-button>
-              </div>
-              <div>
-                <span><strong>{{ t("全部对话") }}</strong><small>{{ conversations.length }} {{ t("条本地记录") }}</small></span>
-                <el-button type="danger" plain @click="clearSavedConversations">{{ t("清空") }}</el-button>
-              </div>
-              <div>
-                <span><strong>{{ t("全部资料") }}</strong><small>{{ totalKnowledgeDocuments }} {{ t("个文件") }}</small></span>
-                <el-button type="danger" plain @click="clearSavedKnowledge">{{ t("清空") }}</el-button>
-              </div>
-              <div>
-                <span><strong>{{ t("生成图片记录") }}</strong><small>{{ imageHistory.length }} {{ t("张本地图片") }}</small></span>
-                <el-button
-                  type="danger"
-                  plain
-                  :disabled="imageHistory.length === 0"
-                  @click="clearGeneratedImageHistory"
-                > {{ t("清空") }} </el-button>
-              </div>
-            </div>
-          </section>
-
-          <el-button class="report-button" plain @click="resetConversationSettings"> {{ t("恢复默认设置") }} </el-button>
-        </div>
+            </section>
+          </div>
         </div>
       </el-drawer>
 
@@ -7426,7 +7393,7 @@ onBeforeUnmount(() => {
               <p>
                 {{
                   importMetadata.isImageImport
-                    ? t("ShotAI 将自动组合这些文件并启动图片服务，同时检查生成与修改功能。")
+                    ? t("ShotAI 将自动组合这些文件、启动图片服务并试出图。")
                     : t("ShotAI 将安装所选文件，并检查模型是否可以正常回答。")
                 }}
                 {{

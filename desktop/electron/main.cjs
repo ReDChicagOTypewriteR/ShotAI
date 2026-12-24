@@ -80,6 +80,7 @@ const imageRuntimeState = {
   state: 'idle',
   error: '',
   modelKind: 'unknown',
+  activeModelFile: '',
 }
 globalThis.__shotaiImageRuntimeState = imageRuntimeState
 
@@ -478,7 +479,6 @@ function imageFiles() {
     .sort((left, right) => right.size - left.size)
 }
 
-function configuredImagePath(value) {
 function imageServiceUrl() {
   return privateImageUrl || config.imageRuntime?.url || 'http://127.0.0.1:1234'
 }
@@ -490,6 +490,7 @@ async function findPrivateImageUrl() {
   throw new Error('ShotAI 无法分配独立图片服务端口（1235–1254）')
 }
 
+function configuredImagePath(value) {
   if (!value) return ''
   return resolve(dataRoot, value)
 }
@@ -587,6 +588,7 @@ function imageRuntimeDirectory(pack = activeImagePack) {
 }
 
 async function startImageRuntime(pack = activeImagePack, { requireManaged = false } = {}) {
+  imageRuntimeState.activeModelFile = ''
   const settings = selectImageArguments(pack)
   const runtimeDirectory = imageRuntimeDirectory(pack)
   const executable = join(
@@ -619,6 +621,7 @@ async function startImageRuntime(pack = activeImagePack, { requireManaged = fals
   }
   const output = openProcessLog('image-runtime.log')
   imageRuntimeState.state = 'starting'
+  imageRuntimeState.activeModelFile = settings.modelFile
   imageRuntimeState.error = ''
   const bundledCudaDirectory = join(
     process.resourcesPath,
@@ -782,12 +785,12 @@ async function importImageFolder(event) {
   const previousStatus = { ...imageRuntimeState }
   const report = progress => { if (!event.sender.isDestroyed()) event.sender.send('shotai:image-progress', progress) }
   try {
+    const bundledRuntime = bundledUbuntuImageRuntime()
     const result = await dialog.showOpenDialog(mainWindow, {
       title: bundledRuntime
         ? nativeText('选择图片模型文件夹', 'Select an image model folder')
         : nativeText('选择图片能力包或模型文件夹', 'Select an image package or model folder'),
       properties: ['openDirectory'],
-    const bundledRuntime = bundledUbuntuImageRuntime()
     })
     if (result.canceled || !result.filePaths[0]) return { cancelled: true }
     report({ stage: 'checking' })
@@ -885,10 +888,10 @@ function serverEnvironment(configPath) {
       : join(app.getAppPath(), 'dist'),
     SHOTAI_IMAGE_MODEL_DIRECTORY: join(dataRoot, 'models', 'image'),
     SHOTAI_IMAGE_RUNTIME_DIRECTORY: runtimeDirectory,
+    ...(privateImageUrl ? { SHOTAI_IMAGE_RUNTIME_URL: privateImageUrl } : {}),
     SHOTAI_LOG_DIRECTORY: runtimeLogDirectory,
     SHOTAI_MODEL_IMPORT_LOG_PATH: runtimeLogFile('ShotAI-model-import.log'),
     SHOTAI_VERSION: app.getVersion(),
-    ...(privateImageUrl ? { SHOTAI_IMAGE_RUNTIME_URL: privateImageUrl } : {}),
     SHOTAI_BUILD_ID: readBuildInfo().buildId || 'development',
     SHOTAI_MAX_ACTIVE_USERS: String(config.concurrency?.maxActiveUsers || 5),
     SHOTAI_MAX_PARALLEL_INFERENCES: String(
@@ -1147,13 +1150,13 @@ app.whenReady().then(async () => {
       }
     }
     await startOllama()
-    await startImageRuntime()
-    await startLanServer(configPath)
-    registerImageActions()
     if (bundledUbuntuImageRuntime()) {
       privateImageUrl = await findPrivateImageUrl()
       log(`Ubuntu 内置图片组件使用独立服务 ${privateImageUrl}。`)
     }
+    await startImageRuntime()
+    await startLanServer(configPath)
+    registerImageActions()
     createMainWindow()
     createTray()
     log(`工作台已启动：http://127.0.0.1:${config.port}`)

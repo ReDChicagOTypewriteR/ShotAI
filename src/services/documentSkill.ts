@@ -1,4 +1,4 @@
-import { extractKnowledgeText, getFileExtension } from './knowledge'
+import { extractKnowledgeText, extractPdfText, getFileExtension } from './knowledge'
 
 export type DocumentSkillKind = 'word' | 'pdf'
 export type DocumentSkillMode = 'create' | 'edit'
@@ -7,6 +7,7 @@ export interface DocumentSkillPreview {
   fileName: string
   text: string
   truncated: boolean
+  scope?: string
 }
 
 export interface DocumentBlock {
@@ -71,18 +72,41 @@ export function validateDocumentSkillSourceFile(
   if (file.size > MAX_SOURCE_BYTES) throw new Error('文件不能超过 20 MB')
 }
 
+export class DocumentScopeRequired extends Error {}
+
 export async function previewDocumentSkillFile(
   file: File,
   kind: DocumentSkillKind,
+  request = '',
+  maxCharacters = MAX_PREVIEW_CHARACTERS,
 ): Promise<DocumentSkillPreview> {
   validateDocumentSkillSourceFile(file, kind)
-  const extracted = (await extractKnowledgeText(file)).trim()
+  const pageMatch = kind === 'pdf' ? request.match(/第?\s*(\d+)\s*(?:页\s*)?(?:[-–—到至]\s*第?\s*(\d+)\s*)?页/) : undefined
+  const range = pageMatch ? { first: Number(pageMatch[1]), last: Number(pageMatch[2] ?? pageMatch[1]) } : undefined
+  const extracted = (range ? await extractPdfText(file, range) : await extractKnowledgeText(file)).trim()
   if (!extracted) throw new Error('没有从文件中读取到可修改的文字')
-  const truncated = extracted.length > MAX_PREVIEW_CHARACTERS
-  const text = truncated
-    ? `${extracted.slice(0, MAX_PREVIEW_CHARACTERS - 4_000)}\n\n[中间内容因长度限制省略]\n\n${extracted.slice(-3_900)}`
-    : extracted
-  return { fileName: file.name, text, truncated }
+  if (extracted.length <= maxCharacters) {
+    const scope = range ? `原 PDF 第 ${range.first}–${range.last} 页，重排副本仅包含所选页` : undefined
+    return { fileName: file.name, text: extracted, truncated: false, scope }
+  }
+  if (kind === 'pdf') throw new DocumentScopeRequired('请指定需要重排的 PDF 页码，或缩小页码范围。我会生成所选页的修改副本。')
+  const quoted = [...request.matchAll(/[“「『"‘]([^”」』"’\n]{2,500})[”」』"’]/g)].map(match => match[1])
+  const heading = request.match(/第[0-9一二三四五六七八九十百]+[章节部分]/)?.[0]
+  const exact = request.match(/(?:将|把)\s*([^“「『"‘，。\n]{2,120}?)\s*(?:替换为|改成|改为)/)?.[1]?.trim()
+  const anchors = [...new Set([...quoted, ...(heading ? [heading] : []), ...(exact ? [exact] : [])])]
+  const found = anchors.map(anchor => ({ anchor, index: extracted.indexOf(anchor) })).filter(item => item.index >= 0)
+  if (!found.length || found.some(({anchor, index}) => extracted.indexOf(anchor, index + anchor.length) >= 0)) {
+    throw new DocumentScopeRequired('请给出要修改的章节标题，或引用一段能唯一定位的原文。')
+  }
+  const excerptSize = Math.floor((maxCharacters - 100) / found.length)
+  if (excerptSize < 150 || found.some(({anchor}) => anchor.length > excerptSize - 20)) {
+    throw new DocumentScopeRequired('本次修改范围较多，请先指定一处章节或一段原文。')
+  }
+  const excerpts = found.map(({ anchor, index }) => {
+    const start = Math.max(0, index - Math.floor((excerptSize - anchor.length) / 2))
+    return extracted.slice(start, start + excerptSize)
+  })
+  return { fileName: file.name, text: excerpts.join('\n\n[另一处定位片段]\n\n'), truncated: true, scope: '只修改已定位的 Word 片段，其余正文保留' }
 }
 
 export function createDocumentSkillMessages(
@@ -111,9 +135,10 @@ export function createDocumentSkillMessages(
     ? [
         `用户要求：${instruction}`,
         `原文件：${preview.fileName}`,
+        preview.scope ? `处理范围：${preview.scope}` : '',
         preview.truncated
           ? '以下是原文的有限预览。保留可见内容，不要猜测被省略部分。'
-          : '以下是原文件完整提取文字：',
+          : preview.scope ? '以下是指定范围的提取文字：' : '以下是原文件完整提取文字：',
         preview.text,
       ].join('\n\n')
     : `用户要求：${instruction}`
@@ -289,6 +314,8 @@ async function createPdfBlob(blocks: DocumentBlock[]) {
   const margin = 116
   const contentWidth = canvas.width - margin * 2
   let y = margin
+  const pageText: string[] = []
+  let pageLines: string[] = []
 
   const beginPage = () => {
     context.fillStyle = '#ffffff'
@@ -300,6 +327,8 @@ async function createPdfBlob(blocks: DocumentBlock[]) {
     const png = await pdf.embedPng(canvas.toDataURL('image/png'))
     const page = pdf.addPage([595.28, 841.89])
     page.drawImage(png, { x: 0, y: 0, width: 595.28, height: 841.89 })
+    pageText.push(pageLines.join('\n'))
+    pageLines = []
   }
   beginPage()
   for (const block of blocks) {
@@ -310,22 +339,29 @@ async function createPdfBlob(blocks: DocumentBlock[]) {
     const before = isTitle ? 0 : isHeading ? 28 : 10
     const after = isTitle ? 42 : isHeading ? 20 : 20
     const prefix = block.type === 'bullet' ? '• ' : ''
-    context.font = `${isTitle || isHeading ? '600' : '400'} ${fontSize}px Arial, "Noto Sans CJK SC", sans-serif`
+    const font = `${isTitle || isHeading ? '600' : '400'} ${fontSize}px Arial, "Noto Sans CJK SC", sans-serif`
+    context.font = font
     context.fillStyle = '#111827'
     const lines = wrapCanvasText(context, prefix + block.text, contentWidth)
-    const requiredHeight = before + lines.length * lineHeight + after
-    if (y + requiredHeight > canvas.height - margin) {
-      await finishPage()
-      beginPage()
-    }
     y += before
     for (const line of lines) {
+      if (y + lineHeight > canvas.height - margin) {
+        await finishPage()
+        beginPage()
+        context.font = font
+        context.fillStyle = '#111827'
+      }
       context.fillText(line, margin, y)
+      pageLines.push(line)
       y += lineHeight
     }
     y += after
   }
   await finishPage()
+  // Keep re-import editable without shipping platform-dependent CJK fonts.
+  await pdf.attach(new TextEncoder().encode(JSON.stringify(pageText)), 'ShotAI-page-text.json', {
+    mimeType: 'application/json',
+  })
   const bytes = await pdf.save()
   const copy = new Uint8Array(bytes.length)
   copy.set(bytes)

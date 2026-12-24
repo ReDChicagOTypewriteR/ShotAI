@@ -2,12 +2,12 @@
 
 ## 下载
 
-从 [GitHub Releases](https://github.com/ReDChicagOTypewriteR/ShotAI/releases/tag/v1.5.1) 下载对应平台的安装包。模型权重需单独准备。
+从 [GitHub Releases](https://github.com/ReDChicagOTypewriteR/ShotAI/releases/tag/v1.5.2) 下载对应平台的安装包。模型权重需单独准备。
 
-| 平台 | 1.5.1 安装包 |
+| 平台 | 1.5.2 安装包 |
 | --- | --- |
-| Windows 10/11 x86_64 | `ShotAI-1.5.1-Windows-x64-Ollama-CUDA12-Setup.exe` |
-| Ubuntu 22.04 LTS x86_64 | `ShotAI-1.5.1-Ubuntu-22.04-x86_64-Ollama-CUDA12.deb` |
+| Windows 10/11 x86_64 | `ShotAI-1.5.2-Windows-x64-Ollama-CUDA12-Setup.exe` |
+| Ubuntu 22.04 LTS x86_64 | `ShotAI-1.5.2-Ubuntu-22.04-x86_64-Ollama-CUDA12.deb` |
 
 ## Windows 安装
 
@@ -24,7 +24,7 @@ Windows 安装包包含 Ollama CUDA 12，不包含模型权重或图片运行组
 将 DEB 复制到 Ubuntu 主机，在文件所在目录打开终端：
 
 ```bash
-sudo dpkg -i ShotAI-1.5.1-Ubuntu-22.04-x86_64-Ollama-CUDA12.deb
+sudo dpkg -i ShotAI-1.5.2-Ubuntu-22.04-x86_64-Ollama-CUDA12.deb
 shotai
 ```
 

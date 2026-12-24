@@ -12,8 +12,9 @@ const lanPort = 18080
 let receivedHeaders = null
 let receivedImageHeaders = null
 let receivedVisionImage = null
-let receivedReferenceImage = null
+let forwardedEdits = 0
 let cancelledImageRequests = 0
+let receivedSampling
 
 const mockOllama = createServer(async (request, response) => {
   if (request.method === 'POST' && request.url === '/api/show') {
@@ -104,15 +105,17 @@ const mockImageRuntime = createServer(async (request, response) => {
     return
   }
 
-  if (request.method === 'POST' && request.url === '/sdapi/v1/img2img') {
-    receivedImageHeaders = request.headers
+  if (request.method === 'POST' && request.url === '/sdapi/v1/txt2img') {
     const chunks = []
     for await (const chunk of request) chunks.push(chunk)
-    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-    receivedReferenceImage = body.init_images?.[0]
+    receivedSampling = JSON.parse(Buffer.concat(chunks).toString('utf8'))
     response.writeHead(200, { 'Content-Type': 'application/json' })
-    response.end(JSON.stringify({ images: ['edited-image'] }))
+    response.end(JSON.stringify({ images: ['sampled-image'] }))
     return
+  }
+
+  if (request.method === 'POST' && ['/sdapi/v1/img2img', '/v1/images/edits'].includes(request.url)) {
+    forwardedEdits += 1
   }
 
   response.writeHead(404)
@@ -231,6 +234,15 @@ try {
   )
   assert.equal(receivedImageHeaders?.['x-shotai-proxy'], 'shotai-image')
 
+  const sampling = { prompt: 'Quality proxy test', width: 1152, height: 896, steps: 30,
+    cfg_scale: 6, sampler_name: 'DPM++ 2M SDE', scheduler: 'karras' }
+  const quality = await fetch(`http://127.0.0.1:${lanPort}/image/sdapi/v1/txt2img`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sampling),
+  })
+  assert.equal(quality.status, 200)
+  assert.deepEqual((await quality.json()).images, ['sampled-image'])
+  assert.deepEqual(receivedSampling, sampling)
+
   const imageAbortController = new AbortController()
   const cancelledImageRequest = fetch(
     `http://127.0.0.1:${lanPort}/image/v1/images/generations`,
@@ -252,27 +264,12 @@ try {
   }
   assert.equal(cancelledImageRequests, 1)
 
-  const referenceImage = `data:image/jpeg;base64,${largeVisionImage}`
-  const imageEditResponse = await fetch(
-    `http://127.0.0.1:${lanPort}/image/sdapi/v1/img2img`,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Origin: `http://192.168.10.20:${lanPort}`,
-        Referer: `http://192.168.10.20:${lanPort}/`,
-      },
-      body: JSON.stringify({
-        prompt: 'edit proxy test',
-        init_images: [referenceImage],
-        denoising_strength: 0.55,
-      }),
-    },
-  )
-  assert.equal(imageEditResponse.status, 200)
-  assert.equal(receivedReferenceImage, referenceImage)
-  assert.equal(receivedImageHeaders?.origin, undefined)
-  assert.equal(receivedImageHeaders?.referer, undefined)
+  for (const path of ['/image/sdapi/v1/img2img', '/image/v1/images/edits']) {
+    const edit = await fetch(`http://127.0.0.1:${lanPort}${path}`, { method: 'POST' })
+    assert.equal(edit.status, 404)
+    assert.equal((await edit.json()).code, 'IMAGE_ROUTE_UNAVAILABLE')
+  }
+  assert.equal(forwardedEdits, 0)
 
   const imageStatusResponse = await fetch(
     `http://127.0.0.1:${lanPort}/image-runtime/status`,
@@ -284,12 +281,13 @@ try {
     'LAN proxy check passed: browser headers are sanitized and cancelled image requests close the upstream runtime.',
   )
 } finally {
-  lanServer.kill('SIGTERM')
-  mockOllama.close()
-  mockImageRuntime.close()
-  await Promise.allSettled([
-    once(lanServer, 'exit'),
-    once(mockOllama, 'close'),
-    once(mockImageRuntime, 'close'),
-  ])
+  const close = [
+    new Promise(resolve => mockOllama.close(resolve)),
+    new Promise(resolve => mockImageRuntime.close(resolve)),
+  ]
+  if (lanServer.exitCode === null && lanServer.signalCode === null) {
+    close.push(once(lanServer, 'exit'))
+    lanServer.kill('SIGTERM')
+  }
+  await Promise.allSettled(close)
 }

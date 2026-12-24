@@ -1582,6 +1582,7 @@ async function getImageRuntimeStatus() {
     modelConfigured: imported?.configured ?? selection.configured,
     modelLabel: imported?.label ?? detectedModelLabel,
     modelFiles: imported?.files ?? modelFiles,
+    activeModelFile: globalThis.__shotaiImageRuntimeState?.activeModelFile || selection.single || selection.diffusion,
     modelKind: imported?.kind ?? selection.kind,
     missingFiles: imported ? [] : selection.missingFiles,
     managedPack: Boolean(imported),

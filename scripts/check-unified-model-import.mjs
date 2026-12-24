@@ -114,8 +114,7 @@ try {
   })
 
   await page.goto(`${appUrl}/`, { waitUntil: 'networkidle' })
-  await page.getByLabel('打开设置').click()
-  await page.getByRole('button', { name: /日常对话/ }).click()
+  await page.getByRole('button', { name: '打开模型管理', exact: true }).click()
   const modelDrawer = page.getByRole('dialog', { name: '模型管理' })
   await modelDrawer.getByRole('button', { name: '添加模型', exact: true }).click()
   const dialog = page.locator('.import-dialog')
@@ -124,11 +123,11 @@ try {
     { name: 'Qwen3-8B-Q4_K_M.gguf', mimeType: 'application/octet-stream', buffer: createMetadataFreeGguf() },
     { name: 'flux2-vae.safetensors', mimeType: 'application/octet-stream', buffer: Buffer.alloc(64) },
   ])
-  await dialog.getByText('已识别为图片生成与修改模型', { exact: true }).waitFor()
+  await dialog.getByText('已识别为图片生成模型', { exact: true }).waitFor()
   await dialog.getByText(/重复的文件会直接复用/).waitFor()
   await dialog.getByRole('button', { name: '下一步' }).click()
   await dialog.getByText('文件正常', { exact: true }).waitFor()
-  await dialog.getByText('生成与修改图片', { exact: true }).waitFor()
+  await dialog.getByText('生成图片', { exact: true }).waitFor()
   await dialog.getByRole('button', { name: '下一步' }).click()
   await dialog.getByRole('button', { name: '开始导入' }).click()
   await dialog.getByText('模型文件已导入', { exact: true }).waitFor()
@@ -140,8 +139,7 @@ try {
   await dialog.getByRole('button', { name: '完成' }).click()
 
   await page.keyboard.press('Escape')
-  await page.getByLabel('打开设置').click()
-  await page.getByRole('button', { name: /日常对话/ }).click()
+  await page.getByRole('button', { name: '打开模型管理', exact: true }).click()
   await modelDrawer.getByRole('button', { name: '添加模型', exact: true }).click()
   await page.route('**/image-runtime/models/*', route => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: '测试：磁盘写入失败' }) }))
   await page.route('**/shotai/model-import-log', route => route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ saved: true, path: '/home/z/桌面/ShotAI-logs/test.log', downloadUrl: '/shotai/model-import-diagnostic/test.log' }) }))
@@ -168,6 +166,7 @@ try {
 
   await page.keyboard.press('Escape')
   await page.getByLabel('打开设置').click()
+  await page.getByRole('button', { name: '数据与清理', exact: true }).click()
   await page.getByText('模型临时文件', { exact: true }).waitFor()
 
   console.log(

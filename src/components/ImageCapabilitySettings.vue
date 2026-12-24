@@ -58,13 +58,16 @@ async function run(action: 'import' | 'test') {
     <p v-if="runtime.verified" class="image-settings-note">
       {{ runtime.compute === 'cuda' ? t('已观察到图片进程使用 CUDA 显存') : t('本次出图成功，尚未确认 GPU 加速') }}
     </p>
+    <slot />
     <h3>{{ t('运行诊断') }}</h3>
     <button type="button" class="image-settings-row image-log-button" @click="emit('diagnostics')">
       <span>{{ t('查看诊断信息') }}</span><el-icon><ArrowRight /></el-icon>
     </button>
     <p v-if="runtime.runtimeError && !error" class="image-settings-note">{{ t(runtime.runtimeError) }}</p>
     <p v-if="!modelTools || !canManage" class="image-settings-note">{{ t('请在主机的 ShotAI 桌面窗口导入模型并试运行。') }}</p>
-    <p v-else class="image-settings-note">{{ t('首次可选完整离线包目录，已有引擎时可直接选模型文件夹。') }}</p>
+    <p v-else class="image-settings-note">
+      {{ runtime.runtimeFound ? t('图片运行组件已就绪，选择包含全部权重的模型文件夹即可。') : t('首次可选完整离线包目录，已有引擎时可直接选模型文件夹。') }}
+    </p>
     <p v-if="error" class="image-setup-error" role="alert">
       <strong>{{ t('图片准备未完成') }}</strong><br />{{ error }}
     </p>
@@ -78,7 +81,7 @@ async function run(action: 'import' | 'test') {
       <template v-if="canManage && modelTools">
         <el-button :disabled="busy || !runtime.serviceOnline" @click="run('test')">{{ t('运行测试') }}</el-button>
         <el-button type="primary" :disabled="busy" @click="run('import')">
-          <el-icon><FolderOpened /></el-icon>{{ t('导入图片能力') }}
+          <el-icon><FolderOpened /></el-icon>{{ runtime.runtimeFound ? t('导入图片模型') : t('导入图片能力') }}
         </el-button>
       </template>
     </div>

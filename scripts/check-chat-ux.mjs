@@ -82,13 +82,11 @@ try {
         return route.fulfill({
           status: 200,
           headers: { 'Content-Type': 'application/x-ndjson' },
-          body: `${JSON.stringify({
-            message: {
-              role: 'assistant',
-              content: longAnswer,
-            },
-            done: true,
-          })}\n`,
+          body: [
+            { message: { role: 'assistant', content: longAnswer.slice(0, 400) }, done: false },
+            { message: { role: 'assistant', thinking: '补充分析。' }, done: false },
+            { message: { role: 'assistant', content: longAnswer.slice(400) }, done: true },
+          ].map(chunk => JSON.stringify(chunk)).join('\n') + '\n',
         })
       }
       if (chatRequestCount === 4) {
@@ -158,6 +156,54 @@ try {
   ) {
     throw new Error(`focused chat layout is incomplete: ${JSON.stringify(focusedLayout)}`)
   }
+
+  const sidebar = page.locator('.conversation-section')
+  const row = sidebar.locator('.elx-conversations-item--active')
+  const assertConversationRowFits = async () => {
+    const dimensions = await row.evaluate(item => {
+      const history = item.closest('.conversation-section')
+      const label = item.querySelector('.conversation-row-title, .elx-conversations-item__label')
+      const menu = item.querySelector('.elx-conversations-item__dropdown-menu-container')
+      const rowBounds = item.getBoundingClientRect()
+      const titleBounds = label.getBoundingClientRect()
+      const menuBounds = menu.getBoundingClientRect()
+      return {
+        available: history.clientWidth,
+        rowWidth: rowBounds.width,
+        labelRight: titleBounds.right,
+        menuLeft: menuBounds.left,
+        menuRight: menuBounds.right,
+        rowRight: rowBounds.right,
+        lines: titleBounds.height / parseFloat(getComputedStyle(label).lineHeight),
+      }
+    })
+    if (
+      dimensions.available - dimensions.rowWidth > 14 ||
+      dimensions.labelRight > dimensions.menuLeft + 1 ||
+      dimensions.menuRight > dimensions.rowRight + 1
+    ) {
+      throw new Error(`conversation title and menu do not fit the available sidebar width: ${JSON.stringify(dimensions)}`)
+    }
+    return dimensions.lines
+  }
+  if (await assertConversationRowFits() > 1.1) throw new Error('short conversation title should fit on one line')
+
+  await page.getByRole('button', { name: '新建对话', exact: true }).click()
+  await row.getByRole('button', { name: '更多操作', exact: true }).click()
+  await page.getByText('重命名对话', { exact: true }).last().click()
+  const longTitle = '项目验收与文档归档：汇总本周资料、检查报表口径，并记录下一阶段需要跟进的全部事项'
+  await page.getByPlaceholder('输入对话名称').fill(longTitle)
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  const rowTitle = row.getByText(longTitle, { exact: true })
+  await rowTitle.waitFor()
+  if (await rowTitle.getAttribute('title') !== longTitle) throw new Error('full title is unavailable on hover')
+  if (Math.abs(await assertConversationRowFits() - 2) > 0.1) throw new Error('long titles should use two lines')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('button', { name: '打开导航', exact: true }).click()
+  await rowTitle.waitFor()
+  await assertConversationRowFits()
+  await page.getByRole('button', { name: '关闭导航', exact: true }).click()
+  await page.setViewportSize({ width: 1440, height: 960 })
 
   const editor = page.locator('.composer-textarea')
   const longPrompt = Array.from(
@@ -349,16 +395,64 @@ try {
     throw new Error('finished response still shows the preparing indicator')
   }
 
+  async function checkConversationWidth(width, height) {
+    await page.setViewportSize({ width, height })
+    if (width <= 900) await page.waitForFunction(() => document.querySelector('.main-shell').getBoundingClientRect().left < 1)
+    const metrics = await page.evaluate(() => {
+      const bounds = selector => document.querySelector(selector).getBoundingClientRect()
+      const workspace = bounds('.chat-workspace')
+      const stage = bounds('.message-stage')
+      const composer = bounds('.composer-shell')
+      const response = bounds('.message-content.is-assistant')
+      return { workspace: workspace.width, stage: stage.width, answer: response.width,
+        alignment: Math.abs(stage.left - composer.left) + Math.abs(stage.right - composer.right),
+        document: document.documentElement.scrollWidth }
+    })
+    if (metrics.stage < metrics.workspace * .88 || metrics.answer < metrics.stage * .9 ||
+        metrics.alignment > 2 || metrics.document > width + 1) {
+      throw new Error(`chat does not use the available width at ${width}px: ${JSON.stringify(metrics)}`)
+    }
+    return metrics
+  }
+  const wideConversation = await checkConversationWidth(1920, 1080)
+  const mobileConversation = await checkConversationWidth(390, 844)
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await page.waitForFunction(() => {
+    const main = document.querySelector('.main-shell').getBoundingClientRect()
+    const sidebar = document.querySelector('.app-sidebar').getBoundingClientRect()
+    return main.left >= sidebar.right - 1
+  })
+  console.log(JSON.stringify({ wideConversation, mobileConversation }))
+
   await page.screenshot({
     path: '/private/tmp/shotai-chat-ux-check.png',
     fullPage: false,
   })
   await page.getByRole('button', { name: '打开设置' }).click()
+  await page.getByRole('button', { name: '当前对话', exact: true }).click()
+  const settingsPanel = page.locator('#settings-panel-conversation')
+  const temperatureSlider = settingsPanel.getByRole('slider', { name: '回答变化程度' })
+  const temperatureNumber = settingsPanel.getByRole('spinbutton', { name: '回答变化程度' })
+  await temperatureNumber.waitFor()
+  if (await settingsPanel.locator('.el-input-number__increase, .el-input-number__decrease').count()) {
+    throw new Error('settings range still contains the cluttered number steppers')
+  }
+  const priorTemperature = Number(await temperatureSlider.getAttribute('aria-valuenow'))
+  await temperatureSlider.press('ArrowRight')
+  if (Number(await temperatureNumber.inputValue()) !== Math.round((priorTemperature + 0.1) * 10) / 10) {
+    throw new Error('keyboard slider did not update the numeric value')
+  }
+  await temperatureNumber.fill('1.2')
+  await temperatureNumber.press('Tab')
+  await page.waitForFunction(() => document.querySelector('#settings-panel-conversation [role="slider"]')?.getAttribute('aria-valuenow') === '1.2')
+  await page.screenshot({ path: '/private/tmp/shotai-settings-controls.png', fullPage: false })
+  await page.getByRole('button', { name: '常规设置', exact: true }).click()
   await page
     .locator('.theme-setting-row')
     .filter({ hasText: '深色主题' })
     .locator('.el-switch')
     .click()
+  await page.getByRole('button', { name: '模型与运行', exact: true }).click()
   const lightThemeMetrics = await page.evaluate(() => {
     const drawer = document.querySelector('.el-drawer')
     const settingsText = document.querySelector('.capability-overview strong')
@@ -417,6 +511,7 @@ try {
         finishedTypingStateCleared: true,
         lightThemeDrawerReadable: true,
         focusedDesktopLayout: true,
+        conversationTitlesAndMenuFit: true,
         splitMessageAlignment: true,
         visionModelGuideVisible: true,
         abortedChatRequests,

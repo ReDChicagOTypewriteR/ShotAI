@@ -75,6 +75,7 @@ try {
 
   await page.getByLabel('打开设置').click()
   await page.getByText('显示回答思路', { exact: true }).waitFor()
+  await page.getByRole('button', { name: '数据与清理', exact: true }).click()
   await page.getByText('刷新网页文件', { exact: true }).waitFor()
   await page.waitForTimeout(500)
   await page.screenshot({ path: '/private/tmp/shotai-settings-improvements.png', fullPage: false })

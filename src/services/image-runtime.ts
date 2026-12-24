@@ -6,6 +6,7 @@ export interface ImageRuntimeStatus {
   modelConfigured: boolean
   modelLabel: string
   modelFiles: string[]
+  activeModelFile?: string
   modelDirectory: string
   runtimeDirectory: string
   modelKind?: 'single' | 'pipeline' | 'unknown'
@@ -34,13 +35,13 @@ declare global {
 }
 
 interface ImageGenerationResponse {
+  images?: string[]
   data?: Array<{
     b64_json?: string
     url?: string
   }>
   error?: string | { message?: string }
   detail?: string
-  images?: string[]
 }
 
 const defaultStatus: ImageRuntimeStatus = {
@@ -214,20 +215,43 @@ export async function restartImageRuntime() {
   }
 }
 
+interface ImageSamplingPreset {
+  steps: number
+  cfgScale: number
+  sampler: string
+  scheduler?: string
+  landscape?: { width: number; height: number }
+}
+
+export function localImagePreset(modelFile: string): ImageSamplingPreset | undefined {
+  if (/juggernaut.*ragnarok/i.test(modelFile)) {
+    return { steps: 30, cfgScale: 6, sampler: 'DPM++ 2M SDE', scheduler: 'karras',
+      landscape: { width: 1152, height: 896 } }
+  }
+  if (/z.?image.*turbo/i.test(modelFile)) return { steps: 8, cfgScale: 1, sampler: 'Euler' }
+}
+
 export async function generateImageWithLocalRuntime(
   prompt: string,
   options: {
     signal?: AbortSignal
     width: number
     height: number
-    steps?: number
-    cfgScale?: number
+    preset?: ImageSamplingPreset
     model?: string
   },
 ) {
+  const { width, height, preset } = options
+  // The OpenAI-compatible endpoint does not accept sampling controls at the top level.
+  const path = preset ? '/image/sdapi/v1/txt2img' : '/image/v1/images/generations'
+  const bodyPayload = preset
+    ? { prompt, width, height, steps: preset.steps, cfg_scale: preset.cfgScale,
+        sampler_name: preset.sampler, scheduler: preset.scheduler, batch_size: 1 }
+    : { model: options.model || 'local-image', prompt, size: `${width}x${height}`, width, height,
+        n: 1, response_format: 'b64_json', steps: 4, cfg_scale: 1 }
   let response: Response
   try {
-    response = await fetch('/image/v1/images/generations', {
+    response = await fetch(path, {
       method: 'POST',
       credentials: 'same-origin',
       headers: {
@@ -235,17 +259,7 @@ export async function generateImageWithLocalRuntime(
         Accept: 'application/json',
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        model: options.model || 'local-image',
-        prompt,
-        size: `${options.width}x${options.height}`,
-        width: options.width,
-        height: options.height,
-        n: 1,
-        response_format: 'b64_json',
-        steps: options.steps ?? 4,
-        cfg_scale: options.cfgScale ?? 1,
-      }),
+      body: JSON.stringify(bodyPayload),
       signal: options.signal,
     })
   } catch (error) {
@@ -267,9 +281,8 @@ export async function generateImageWithLocalRuntime(
   }
 
   const item = body?.data?.[0]
-  if (item?.b64_json) {
-    return { dataUrl: toGeneratedImageDataUrl(item.b64_json) }
-  }
+  const image = preset ? body?.images?.[0] : item?.b64_json
+  if (image) return { dataUrl: toGeneratedImageDataUrl(image) }
   if (item?.url) {
     return { dataUrl: item.url }
   }

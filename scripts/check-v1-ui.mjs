@@ -7,7 +7,7 @@ const browser = await chromium.launch({
 })
 
 try {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 960 } })
+  const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1440, height: 960 } })
 
   await page.route('**/shotai/system', (route) =>
     route.fulfill({
@@ -85,17 +85,25 @@ try {
     return route.fulfill({ status: 404, body: '{}' })
   })
 
-  await page.goto('http://127.0.0.1:5173/#workbench', {
+  await page.goto(`${process.env.SHOTAI_TEST_URL || 'http://127.0.0.1:5173'}/#workbench`, {
     waitUntil: 'networkidle',
     timeout: 20_000,
   })
   await page.getByRole('button', { name: '打开设置' }).click()
   await page.getByText('ShotAI 1.0.0', { exact: true }).waitFor()
   await page.getByText('内网使用模式', { exact: true }).waitFor()
-  await page.getByRole('button', { name: /日常对话/ }).click()
-  await page.getByText('模型由主机统一管理', { exact: true }).waitFor()
-
+  await page.getByRole('button', { name: '模型与运行', exact: true }).click()
+  if (await page.locator('.runtime-settings').isVisible()) {
+    throw new Error('LAN users can access host runtime configuration')
+  }
+  await page.getByRole('button', { name: '数据与清理', exact: true }).click()
+  if (await page.getByText('完整清理对话与检索模型', { exact: true }).isVisible()) {
+    throw new Error('LAN users can access host model cleanup')
+  }
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '打开模型管理', exact: true }).click()
   const modelDrawer = page.getByRole('dialog', { name: '模型管理' })
+  await modelDrawer.getByText('模型由主机统一管理', { exact: true }).waitFor()
   if (await modelDrawer.getByRole('button', { name: '添加模型' }).count()) {
     throw new Error('内网使用者仍然可以看到主机模型安装入口')
   }
@@ -103,9 +111,10 @@ try {
   await page.keyboard.press('Escape')
   await page.getByLabel('添加文件或使用我的资料').click()
   await page.getByText('创作图片', { exact: true }).click()
-  await page.getByText('请在主机上添加图片模型', { exact: true }).waitFor()
-  if (await page.getByRole('button', { name: /选择下载好的模型文件/ }).count()) {
-    throw new Error('内网使用者仍然可以看到图片模型上传入口')
+  const imageSettings = page.locator('#settings-panel-image')
+  await imageSettings.getByText('请在主机的 ShotAI 桌面窗口导入模型并试运行。', { exact: true }).waitFor()
+  if (await imageSettings.getByRole('button', { name: /导入图片|运行测试/ }).count()) {
+    throw new Error('内网使用者仍然可以看到图片模型导入或试运行入口')
   }
 
   console.log(

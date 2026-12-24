@@ -64,11 +64,17 @@ assert.equal(loadedModelStatus({ name: 'gpu', size: 100, size_vram: 100 }).backe
 const dir = await mkdtemp(join(tmpdir(), 'shotai-phase2-'))
 let active = 0, peak = 0, aborted = 0, loaded = false, unloaded = false
 let maintenanceModel = false
+let imageWithUnavailableChat = false
+let foreignService = false
 const upstream = createServer(async (req, res) => {
   let body = ''; for await (const part of req) body += part
   const json = (value) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(value)) }
   if (req.url === '/api/version') return json({ version: 'test' })
   if (req.url === '/api/tags') return json({ models: maintenanceModel ? [{ name: 'maintenance:latest' }] : [] }) // Unknown sizes must serialize.
+  if (req.url === '/api/ps' && imageWithUnavailableChat) {
+    res.statusCode = 503
+    return json({ error: 'Chat runtime is offline' })
+  }
   if (req.url === '/api/ps') return json({ models: loaded ? [{ name: 'cpu:latest', size: GiB, size_vram: 0 }] : [] })
   if (req.url === '/api/show') {
     if (JSON.parse(body).model === 'broken') { res.statusCode = 400; return json({ error: 'unsupported model' }) }
@@ -79,8 +85,14 @@ const upstream = createServer(async (req, res) => {
     loaded = false; unloaded = true; return json({ done: true })
   }
   if (req.url === '/api/delete') { maintenanceModel = false; res.statusCode = 200; res.end(); return }
-  if (req.url === '/v1/models') return json({ data: [{ id: 'image' }] })
-  if (req.url === '/api/chat' || req.url === '/v1/images/generations' || req.url === '/sdapi/v1/img2img') {
+  if (req.url === '/v1/models') {
+    if (foreignService) {
+      res.setHeader('Content-Type', 'text/html')
+      return res.end('<html>Other application</html>')
+    }
+    return json({ data: [{ id: 'image' }] })
+  }
+  if (req.url === '/api/chat' || req.url === '/v1/images/generations') {
     if (req.url !== '/api/chat') assert.equal(active, 0, 'Image must not overlap text')
     active++; peak = Math.max(peak, active)
     const input = JSON.parse(body)
@@ -90,7 +102,10 @@ const upstream = createServer(async (req, res) => {
     }
     const timer = setTimeout(() => {
       if (input.crash) { res.destroy(); return }
-      active--; loaded = req.url === '/api/chat'; json({ message: { content: '你好' }, done: true, data: [] })
+      active--; loaded = req.url === '/api/chat'
+      if (loaded) json({ message: { content: '你好' }, done: true })
+      else if (input.emptyImage) json({ data: [] })
+      else json({ data: [{ b64_json: 'iVBORw0KGgo=' }] })
     }, input.slow ? 10000 : 80)
     res.once('close', () => { if (!res.writableEnded) { clearTimeout(timer); active--; aborted++ } })
     return
@@ -174,8 +189,31 @@ try {
   const log = await readFile(join(dir, 'logs', 'model-health.jsonl'), 'utf8'); assert.match(log, /MODEL_HEALTH_FAILED/)
   assert.equal((await post('/image/v1/images/generations', 'image', { prompt: 'cat' })).status, 200)
   assert.ok(unloaded)
+  const imageStatus = async () => (await fetch(`${base}/image-runtime/status`)).json()
+  assert.equal((await imageStatus()).serviceOnline, true)
+  foreignService = true
+  assert.equal((await imageStatus()).serviceOnline, false)
+  foreignService = false
+  imageWithUnavailableChat = true
+  const independentImage = await post('/image/v1/images/generations', 'image', { prompt: 'cat' })
+  assert.equal(independentImage.status, 200)
+  await independentImage.json()
+  const imageTaskId = independentImage.headers.get('x-shotai-task-id')
+  await waitFor(async () => {
+    const { task } = await (await fetch(`${base}/shotai/tasks/${imageTaskId}`)).json()
+    return task.state === 'completed' && task.runtimeId === 'image'
+  })
+  imageWithUnavailableChat = false
+  const emptyImage = await post('/image/v1/images/generations', 'image', { emptyImage: true })
+  assert.equal(emptyImage.status, 200)
+  await emptyImage.json()
+  const emptyTaskId = emptyImage.headers.get('x-shotai-task-id')
+  await waitFor(async () => {
+    const { task } = await (await fetch(`${base}/shotai/tasks/${emptyTaskId}`)).json()
+    return task.state === 'failed' && task.code === 'IMAGE_OUTPUT_MISSING'
+  })
   const imageController = new AbortController()
-  const imageRun = post('/image/sdapi/v1/img2img', 'image', { slow: true }, imageController.signal).catch((e) => e)
+  const imageRun = post('/image/v1/images/generations', 'image', { slow: true }, imageController.signal).catch((e) => e)
   await waitFor(() => active === 1); imageController.abort(); await imageRun; await waitFor(() => active === 0 && aborted >= 2)
   await waitFor(async () => (await (await fetch(`${base}/shotai/system`)).json()).concurrency.running === 0)
   assert.equal(peak, 1)

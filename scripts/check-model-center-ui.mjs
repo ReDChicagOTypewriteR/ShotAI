@@ -130,7 +130,7 @@ try {
   const drawer = page.getByRole('dialog', { name: '模型管理' })
   await drawer.getByRole('heading', { name: '对话与图片识别' }).waitFor()
   await drawer.getByRole('heading', { name: '资料查找' }).waitFor()
-  await drawer.getByRole('heading', { name: '图片生成与修改' }).waitFor()
+  await drawer.getByRole('heading', { name: '图片生成' }).waitFor()
   await drawer.getByText('qwen3-vl:8b', { exact: true }).waitFor()
   await drawer.getByText('qwen3-embedding:4b', { exact: true }).waitFor()
   await drawer.getByText('FLUX.2 Klein 4B', { exact: true }).waitFor()

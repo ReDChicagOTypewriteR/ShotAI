@@ -243,6 +243,7 @@ try {
   }
 
   await page.getByRole('button', { name: '打开设置', exact: true }).click()
+  await page.getByRole('button', { name: '当前对话', exact: true }).click()
   await page.locator('.parameter-row').filter({ has: page.getByText('模型推理', { exact: true }) }).locator('.el-select__wrapper').click()
   await page.getByRole('option', { name: '开启推理', exact: true }).click()
   await page.locator('.el-drawer:visible .el-drawer__close-btn').click()
