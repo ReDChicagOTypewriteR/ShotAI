@@ -18,7 +18,8 @@ for (const [name, configPath] of [
   ['windows', 'desktop/electron/electron-builder.windows.cjs'],
 ]) {
   const config = require(join(projectDirectory, configPath))
-  assert.ok(!config.extraResources.some((item) => item.to === 'runtime/image'), `${name} 主安装包不能内置图片运行组件`)
+  const bundled = config.extraResources.some((item) => item.to === 'runtime/image')
+  assert.equal(bundled, name === 'ubuntu', `${name} 的图片运行组件打包方式不符合平台配置`)
 }
 
 async function verifySource(name) {
