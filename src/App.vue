@@ -5384,9 +5384,6 @@ onBeforeUnmount(() => {
               }}
             </p>
             <div class="empty-prompt-list">
-                      <el-dropdown-item command="image-history">
-                        <el-icon><Picture /></el-icon>{{ t("图片历史") }}
-                      </el-dropdown-item>
               <button
                 v-for="prompt in quickPrompts"
                 :key="prompt"
@@ -5585,6 +5582,9 @@ onBeforeUnmount(() => {
                         <el-icon><FolderOpened /></el-icon> {{ t("选择我的资料") }} </el-dropdown-item>
                       <el-dropdown-item command="image-generation">
                         <el-icon><MagicStick /></el-icon> {{ t("创作图片") }} </el-dropdown-item>
+                      <el-dropdown-item command="image-history">
+                        <el-icon><Picture /></el-icon>{{ t("图片历史") }}
+                      </el-dropdown-item>
                       <el-dropdown-item command="models" divided>
                         <el-icon><DataAnalysis /></el-icon> {{ t("管理 AI 模型") }} </el-dropdown-item>
                     </el-dropdown-menu>
